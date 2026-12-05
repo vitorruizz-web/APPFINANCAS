@@ -1080,7 +1080,61 @@ window.REALIZADO = (function () {
              dif: lanc.length ? realizado - previsto : null,
              pct: lanc.length && previsto ? realizado / previsto - 1 : null };
   }
-  return { comparaSaidas: comparaSaidas };
+
+  // RENDIMENTOS REALIZADOS x PLANO (a mesma sub-aba, visao Rendimentos). Realizado do
+  // mes = os FIIs apontados (o recebido da aba Dividendos) + o que a renda fixa rendeu
+  // (VENC.rendimentoMensal); previsto = as receitas Rendimentos (% do saldo) e
+  // Dividendos do plano. Nada se digita aqui.
+  //   proj  saida do motor (competencia, previsto{catId})
+  //   rend  VENC.rendimentoMensal(...).meses: [{ mes:"AAAA-MM", bruto, liquido, ateHoje }]
+  //   o     { ano, mesHoje:"AAAA-MM-01", fii:{comp: recebido}, catFii, catsRf:[ids],
+  //           liquido (renda fixa depois do IR), completoDesde:"AAAA-MM" (antes = parcial) }
+  // Mes FECHADO entra no acumulado so com os FIIs apontados E a renda fixa calculada --
+  // igual com igual. O mes EM CURSO mostra o que ja rendeu (renda fixa ate hoje), sem
+  // comparar: o plano e do mes inteiro. Mes futuro tem so o previsto. Renda fixa de mes
+  // sem titulo vivo = 0; antes do 1o mes com titulo = sem dado (null).
+  function rfDoMes(r, sit, liquido) {
+    const bruto = +r.bruto || 0, corrido = sit === "atual" ? (+r.ateHoje || 0) : bruto;
+    if (!liquido) return corrido;
+    return bruto ? corrido * (+r.liquido || 0) / bruto : 0;   // a aliquota do mes
+  }
+  function comparaRendimentos(proj, rend, o) {
+    o = o || {};
+    const ano = String(o.ano), hoje = String(o.mesHoje || ""), fii = o.fii || {}, catsRf = o.catsRf || [];
+    const porMes = {};
+    for (const r of rend || []) porMes[r.mes] = r;
+    const ks = Object.keys(porMes).sort(), rfDesde = ks.length ? ks[0] : null;
+    const linhas = (proj || []).filter(m => String(m.competencia).slice(0, 4) === ano).map(m => {
+      const comp = m.competencia, mes = comp.slice(0, 7), prev = m.previsto || {};
+      const prevFii = o.catFii ? (+prev[o.catFii] || 0) : 0;
+      const prevRf = catsRf.reduce((s, id) => s + (+prev[id] || 0), 0);
+      const sit = comp < hoje ? "fechado" : comp === hoje ? "atual" : "futuro";
+      let f = null, rf = null;
+      if (sit !== "futuro") {
+        f = num(fii[comp]);
+        if (porMes[mes]) rf = rfDoMes(porMes[mes], sit, !!o.liquido);
+        else if (rfDesde && mes >= rfDesde) rf = 0;
+      }
+      const conta = sit === "fechado" && f !== null && rf !== null;
+      const realizado = conta || (sit === "atual" && (f !== null || rf !== null)) ? (f || 0) + (rf || 0) : null;
+      const previsto = prevFii + prevRf;
+      return { comp: comp, situacao: sit, prevFii: prevFii, prevRf: prevRf, previsto: previsto,
+               fii: f, rf: rf, realizado: realizado, conta: conta,
+               parcial: sit !== "futuro" && rf !== null && !!o.completoDesde && mes < o.completoDesde,
+               dif: conta ? realizado - previsto : null,
+               pct: conta && previsto ? realizado / previsto - 1 : null };
+    });
+    const lanc = linhas.filter(l => l.conta);
+    const soma = k => lanc.reduce((s, l) => s + l[k], 0);
+    const previsto = soma("previsto"), realizado = soma("realizado");
+    return { linhas: linhas, meses: lanc.length, previsto: previsto, prevFii: soma("prevFii"), prevRf: soma("prevRf"),
+             realizado: realizado, fii: soma("fii"), rf: soma("rf"),
+             dif: lanc.length ? realizado - previsto : null,
+             pct: lanc.length && previsto ? realizado / previsto - 1 : null,
+             parcial: lanc.some(l => l.parcial),
+             atual: linhas.find(l => l.situacao === "atual") || null };
+  }
+  return { comparaSaidas: comparaSaidas, comparaRendimentos: comparaRendimentos };
 })();
 /*</realizado>*/
 
@@ -3802,7 +3856,9 @@ function ligarExcel(){
     if (q === "resumo")     exportarXLSX([abaResumo], "Financas resumo " + anoSel);
     else if (q === "mes")   exportarXLSX([abaMes], "Financas " + rotulo(mesAtual).replace("/","-"));
     else if (q === "patrimonio") exportarXLSX([abaPatrimonio, abaContasMes], "Financas patrimonio");
-    // na sub-aba Realizado sai a tabela do ano aberto (o que a tela mostra)
+    // na sub-aba Realizado sai a tabela do ano aberto, da visao aberta (o que a tela mostra)
+    else if (q === "plano" && planoAba === "realizado" && realVisao === "rend")
+      exportarXLSX([abaRendRealizado], "Financas rendimentos realizados " + anoRealizado());
     else if (q === "plano" && planoAba === "realizado")
       exportarXLSX([abaRealizado], "Financas despesas realizadas " + anoRealizado());
     else if (q === "plano") exportarXLSX([abaPlano], "Financas plano");
@@ -3814,7 +3870,7 @@ function ligarExcel(){
     }
     else if (q === "vencimentos") exportarXLSX([abaVencCalendario, abaVencMeses, abaVencRendimento, abaVencInstituicoes, abaVencCDBs],
                                                "Financas vencimentos");
-    else exportarXLSX([abaPlano, abaRealizado, abaResumo, abaMes, abaPatrimonio, abaContasMes, abaCompromissos,
+    else exportarXLSX([abaPlano, abaRealizado, abaRendRealizado, abaResumo, abaMes, abaPatrimonio, abaContasMes, abaCompromissos,
                       abaVencCalendario, abaVencMeses, abaVencRendimento, abaVencInstituicoes, abaVencCDBs,
                       abaDividendos], "Financas completo");
   });
@@ -7365,7 +7421,7 @@ function colunasPlano(modo){
   }
   return out;
 }
-// A aba Plano tem cinco visoes (sub-abas): a tabela, o realizado das despesas,
+// A aba Plano tem cinco visoes (sub-abas): a tabela, o realizado (despesas e rendimentos),
 // os compromissos parcelados, as regras e as simulacoes. So em memoria: cada
 // sessao comeca na tabela, que e o que se abre para olhar.
 let planoAba = "tabela";
@@ -7377,7 +7433,7 @@ function renderPlano(){
                       ["simulacoes","Simulações"]], planoAba, "sub", "Plano");
   let corpo;
   if (planoAba === "realizado"){
-    corpo = blocoRealizado() + rodapeExcel("plano");
+    corpo = segVisaoReal() + (realVisao === "rend" ? blocoRendReal() : blocoRealizado()) + rodapeExcel("plano");
   } else if (planoAba === "compromissos"){
     corpo = '<div class="hdr"><h2>Compromissos parcelados</h2><span class="aux">somam por cima do plano</span></div>' +
       '<div class="rule"></div>' +
@@ -7394,8 +7450,8 @@ function renderPlano(){
 
   // a tabela rola por dentro: sem guardar a posicao, todo redesenho (gravar uma
   // celula, a sincronizacao em segundo plano) a devolveria para o primeiro mes --
-  // vale para a Tabela e para o Realizado
-  const caixa = document.querySelector("#plano-tab, #real-tab");
+  // vale para a Tabela e para o Realizado (as duas visoes)
+  const caixa = document.querySelector("#plano-tab, #real-tab, #rreal-tab");
   const rolagem = caixa ? { id: caixa.id, x: caixa.scrollLeft, y: caixa.scrollTop } : null;
   el.innerHTML = avisoTravado() + sub + corpo;
   const c = rolagem && document.getElementById(rolagem.id);
@@ -7419,9 +7475,20 @@ function renderPlano(){
   }
   if (planoAba === "simulacoes") ligarSimulacoes(el);
   if (planoAba === "realizado"){
+    el.querySelectorAll("#seg-real-visao button").forEach(b => b.onclick = () => { realVisao = b.dataset.v; render(); });
     el.querySelectorAll("#seg-real-ano button").forEach(b => b.onclick = () => { realAno = b.dataset.a; render(); });
-    el.querySelectorAll("#real-tab td.ed").forEach(td => td.onclick = () => editarRealizado(td));
-    sondarRealizado();
+    if (realVisao === "rend"){
+      el.querySelectorAll("#seg-rr-ir button").forEach(b => b.onclick = () => { rrLiquido = b.dataset.l === "1"; render(); });
+      // CDI velho ou faltando: busca em segundo plano e redesenha UMA vez quando chegar
+      // (como em Vencimentos; o cache do rendimento ja muda com a curva)
+      const antes = taxas;
+      buscarTaxas(false).then(t => {
+        if (t !== antes && aba === "plano" && planoAba === "realizado" && realVisao === "rend") render();
+      }).catch(() => {});
+    } else {
+      el.querySelectorAll("#real-tab td.ed").forEach(td => td.onclick = () => editarRealizado(td));
+      sondarRealizado();
+    }
   }
   liga("novo-comp", () => folhaCompromisso(null));
   el.querySelectorAll(".ed-comp").forEach(b =>
@@ -7554,6 +7621,106 @@ function editarRealizado(td){
     if (ev.key === "Enter" || ev.key === "Tab"){ ev.preventDefault(); encerra(true); }
     else if (ev.key === "Escape"){ ev.preventDefault(); encerra(false); }
   });
+}
+// ------------------------------------------------------------ rendimentos realizados
+// Visao Rendimentos da sub-aba Realizado: o que os investimentos renderam em cada mes --
+// os FIIs apontados na aba Dividendos + a renda fixa da Carteira (a conta de Vencimentos
+// -> Rendimento) -- contra as receitas Rendimentos e Dividendos do plano
+// (REALIZADO.comparaRendimentos). So leitura: nada se grava aqui, e a escolha de visao e
+// de liquido/bruto vale so na sessao (como a sub-aba).
+let realVisao = "desp", rrLiquido = true;
+const segVisaoReal = () => '<div class="vvisao"><span class="seg larga" id="seg-real-visao">' +
+  [["desp", "Despesas"], ["rend", "Rendimentos"]].map(k =>
+    '<button data-v="' + k[0] + '"' + (k[0] === realVisao ? ' class="on"' : '') + '>' + k[1] + '</button>').join("") +
+  '</span></div>';
+function ctxRendReal(){
+  const catFii = DIV.categoria(estado.categorias);
+  // a renda fixa do plano: a receita de % do saldo (a "Rendimentos"), ou a que tem esse nome
+  const nomeRend = c => String(c.nome || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim() === "rendimentos";
+  const catsRf = estado.categorias.filter(c => c.tipo === "receita" && c.ativo !== false &&
+    (c.calculo === "pct_saldo" || nomeRend(c)) && (!catFii || c.id !== catFii.id));
+  const fii = catFii ? DIV.recebidos(Object.values(estado.entries).flat(), catFii.id) : {};
+  const rend = rendimentoAtual(), hist = historicoVenc();
+  const c = REALIZADO.comparaRendimentos(proj, rend.meses, { ano: anoRealizado(), mesHoje: compHoje(), fii: fii,
+    catFii: catFii ? catFii.id : null, catsRf: catsRf.map(x => x.id), liquido: rrLiquido,
+    completoDesde: (hist && hist.completoDesde) || null });
+  return { catFii: catFii, catsRf: catsRf, rend: rend, hist: hist, c: c };
+}
+function blocoRendReal(){
+  const anos = SELETOR.anos(estado.competencias), x = ctxRendReal(), r = x.c, a = r.atual;
+  // rendeu abaixo do plano = cor de alerta; acima = tiffany (o contrario das despesas)
+  const cor = d => d === null ? "z" : d < 0 ? "neg" : "pos";
+  const ast = p => p ? '<span class="abr">*</span>' : '';
+  const fatos = [
+    ["Previsto", esc(fmt(r.previsto)), '<small>' + (r.meses ? "só nos meses fechados"
+      : r.linhas.some(l => l.situacao === "fechado") ? "nenhum mês fechado com FIIs e renda fixa" : "nenhum mês fechado ainda") + '</small>'],
+    ["Realizado", esc(fmt(r.realizado)) + ast(r.parcial), '<small>' + r.meses + ' de ' + r.linhas.length + ' meses fechados</small>'],
+    ["Diferença", r.dif === null ? "—" : esc(fmtsin(r.dif)), r.pct === null ? '<small>realizado − previsto</small>'
+      : '<small class="' + cor(r.dif) + '">' + fmtpct(r.pct) + (r.dif > 0 ? " acima do plano" : r.dif < 0 ? " abaixo do plano" : "") + '</small>'],
+  ];
+  // o mes em curso fica fora do acumulado (o plano e do mes inteiro): aparece a parte
+  if (a) fatos.push([MESES_L[+a.comp.slice(5, 7) - 1].replace(/^./, s => s.toUpperCase()) + " até hoje",
+    a.realizado === null ? "—" : esc(fmt(a.realizado)), '<small>de ' + esc(fmt(a.previsto)) + ' previstos no mês</small>']);
+  const pe = r.meses ? '<div class="pe"><span>FIIs <b>' + esc(fmt(r.fii)) + '</b> de ' + esc(fmt(r.prevFii)) + ' previstos</span>' +
+    '<span>Renda fixa <b>' + esc(fmt(r.rf)) + '</b>' + ast(r.parcial) + ' de ' + esc(fmt(r.prevRf)) + ' previstos</span></div>' : '';
+  // a comparacao vem primeiro (no celular e o que cabe sem rolar de lado); as duas partes
+  // do realizado -- FIIs e renda fixa -- ficam no fim
+  let h = '<thead><tr><th>Mês</th><th>Previstos</th><th class="colsep">Realizados</th><th>Diferença</th><th>%</th>' +
+    '<th class="colsep">FIIs</th><th>Renda fixa</th></tr></thead><tbody>';
+  for (const l of r.linhas){
+    const fut = l.situacao === "futuro";
+    // "·" = nao se aplica (mes que nao chegou); "—" = falta o dado
+    const v = (n, cls, extra) => fut ? '<td class="' + (cls ? cls + " " : "") + 'z">·</td>'
+      : n === null ? '<td class="' + (cls ? cls + " " : "") + 'vaz">—</td>'
+      : '<td' + (cls ? ' class="' + cls + '"' : '') + '>' + esc(fmtn(n)) + (extra || "") + '</td>';
+    h += '<tr' + (l.situacao === "atual" ? ' class="agora"' : fut ? ' class="fut"' : '') + '><td>' + rotulo(l.comp) + '</td>' +
+      '<td>' + esc(fmtn(l.previsto)) + '</td>' +
+      v(l.realizado, "colsep" + (l.conta ? " forte" : ""), ast(l.parcial)) +
+      (l.conta
+        ? '<td class="' + cor(l.dif) + '">' + esc(fmtsin(l.dif)) + '</td><td class="' + cor(l.dif) + '">' + (l.pct === null ? "·" : fmtpct(l.pct)) + '</td>'
+        : '<td class="z">' + (l.situacao === "atual" ? "em curso" : "·") + '</td><td class="z">·</td>') +
+      v(l.fii, "colsep") + v(l.rf, "", ast(l.parcial)) + '</tr>';
+  }
+  h += '<tr class="tot"><td>Acumulado</td><td>' + esc(fmtn(r.previsto)) + '</td>' +
+    '<td class="colsep">' + esc(fmtn(r.realizado)) + ast(r.parcial) + '</td>' +
+    '<td class="' + cor(r.dif) + '">' + (r.dif === null ? "·" : esc(fmtsin(r.dif))) + '</td>' +
+    '<td class="' + cor(r.dif) + '">' + (r.pct === null ? "·" : fmtpct(r.pct)) + '</td>' +
+    '<td class="colsep">' + esc(fmtn(r.fii)) + '</td><td>' + esc(fmtn(r.rf)) + ast(r.parcial) + '</td></tr>';
+  const fechados = r.linhas.filter(l => l.situacao === "fechado"), resg = estado.cdbsResgatados || [];
+  const avisos = [];
+  if (!x.catFii) avisos.push("Os FIIs não entram: falta a categoria de receita Dividendos (Ajustes → Categorias), onde a aba Dividendos guarda o que você aponta.");
+  if (!estado.cdbs.length && !resg.length) avisos.push("Nenhum título de renda fixa na Carteira: suba a posição em Carteira → Vencimentos.");
+  avisos.push("Realizados = os FIIs que você aponta na aba Dividendos + o que a renda fixa rendeu, calculado título a título " +
+    "(a mesma conta de Carteira → Vencimentos → Rendimento), " +
+    (rrLiquido ? "líquido do IR na alíquota do mês. Em Bruto, antes do IR." : "bruto, antes do IR. Em Líquido, depois do IR na alíquota do mês."));
+  avisos.push("Previstos = as receitas Rendimentos e Dividendos do plano no mês. É só comparação: não muda a projeção.");
+  avisos.push("O acumulado soma só os meses fechados com os FIIs apontados e a renda fixa calculada, para comparar igual com " +
+    "igual; o mês em curso mostra o que já rendeu, sem comparar. Rendeu abaixo do plano: cor de alerta.");
+  if (x.catFii && fechados.some(l => l.fii === null))
+    avisos.push("FIIs “—”: mês sem lançamento na aba Dividendos (zero lançado também conta).");
+  if (fechados.some(l => l.rf === null) && (estado.cdbs.length || resg.length))
+    avisos.push("Renda fixa “—”: mês antes do título mais antigo da Carteira, sem dado para calcular.");
+  if (r.linhas.some(l => l.parcial))
+    avisos.push("* parcial: antes de " + rotuloL(x.hist.completoDesde + "-01") + " faltam na renda fixa títulos que venceram fora " +
+      "da janela do Open Finance — é pelo menos isso (detalhe em Carteira → Vencimentos → Rendimento).");
+  else if (x.rend.semHistorico)
+    avisos.push(x.rend.semHistorico + (x.rend.semHistorico === 1 ? " título não traz" : " títulos não trazem") +
+      " a data e o valor aplicados (planilha): o rendimento deles só conta a partir da data da posição.");
+  const precisaDesde = inicioHistorico();
+  if (estado.cdbs.some(c => c.indexador !== "pre") && (!taxas || !taxas.historicoDesde || taxas.historicoDesde > precisaDesde))
+    avisos.push("O Banco Central ainda não mandou o CDI desde " + VENC.dataBR(precisaDesde) +
+      ": até chegar, o passado dos pós-fixados sai aproximado.");
+  return '<div class="hdr"><h2>Rendimentos: plano × realizado</h2>' +
+      (anos.length > 1 ? '<span class="seg" id="seg-real-ano">' + anos.map(y =>
+        '<button data-a="' + y + '"' + (y === realAno ? ' class="on"' : '') + '>' + y + '</button>').join("") + '</span>' : '') +
+    '</div>' +
+    '<div class="fatos">' + fatos.map(f =>
+      '<div class="fato"><div class="k">' + f[0] + '</div><div class="v">' + f[1] + f[2] + '</div></div>').join("") + pe + '</div>' +
+    '<div class="hdr"><h2>Mês a mês</h2><span class="seg" id="seg-rr-ir">' +
+      '<button data-l="1"' + (rrLiquido ? ' class="on"' : '') + '>Líquido</button>' +
+      '<button data-l="0"' + (rrLiquido ? '' : ' class="on"') + '>Bruto</button></span></div>' +
+    '<div class="tabwrap" id="rreal-tab"><table class="plano per-t real-t">' + h + '</tbody></table></div>' +
+    '<div class="nota fria">' + avisos.map(esc).join("<br>") + '</div>';
 }
 // A tabela do plano: um mes por linha; nas colunas os totais, os grupos ou as
 // categorias (so este ultimo modo e editavel: um grupo soma varias categorias
@@ -9133,6 +9300,20 @@ function abaRealizado(){
   return { nome: "Despesas " + ano,
     colunas: [{t:"Mês",largura:12},{t:"Despesas previstas",largura:18},{t:"Realizadas",largura:16},
               {t:"Diferença",largura:15},{t:"%",largura:9}],
+    linhas: linhas };
+}
+// a visao Rendimentos da mesma sub-aba, do ano aberto e no liquido/bruto escolhido
+function abaRendRealizado(){
+  if (!estado.competencias.length) return null;
+  const ano = anoRealizado(), r = ctxRendReal().c;
+  const ou = (v, forte) => v === null ? null : M(v, forte);
+  const linhas = r.linhas.map(l => [T(rotulo(l.comp) + (l.situacao === "atual" ? " (em curso)" : "") + (l.parcial ? " (parcial)" : "")),
+    M(l.previsto), ou(l.realizado, l.conta), ou(l.dif), l.pct === null ? null : P2(l.pct), ou(l.fii), ou(l.rf)]);
+  linhas.push([T("Acumulado (meses fechados)" + (r.parcial ? " (parcial)" : ""), true), M(r.previsto, true), M(r.realizado, true),
+    r.dif === null ? null : M(r.dif, true), r.pct === null ? null : P2(r.pct), M(r.fii, true), M(r.rf, true)]);
+  return { nome: "Rendimentos " + ano,
+    colunas: [{t:"Mês",largura:22},{t:"Previstos",largura:16},{t:"Realizados",largura:16},{t:"Diferença",largura:15},
+              {t:"%",largura:9},{t:"FIIs",largura:14},{t:"Renda fixa (" + (rrLiquido ? "líquida" : "bruta") + ")",largura:20}],
     linhas: linhas };
 }
 function abaCompromissos(){

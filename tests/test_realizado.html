@@ -7,7 +7,8 @@ pre{white-space:pre-wrap}</style>
 <script>
 // Testa o bloco /*<realizado>*/ do index.html (REALIZADO): o total de despesas
 // realizado de cada mes contra as Saidas previstas do motor, e o acumulado do ano
-// so dos meses lancados. So dado INVENTADO -- o repositorio e publico.
+// so dos meses lancados; e os rendimentos (FIIs apontados + renda fixa calculada)
+// contra Rendimentos + Dividendos do plano. So dado INVENTADO -- o repositorio e publico.
 const log = []; let falhas = 0;
 function ok(cond, msg){ log.push((cond ? "PASS  " : "FALHA ") + msg); if(!cond) falhas++; return cond; }
 function perto(a, b, msg){
@@ -55,6 +56,54 @@ function fim(){
   igual([v.lancados, v.previsto, v.realizado, v.dif, v.pct], [0, 0, 0, null, null], "nada lancado: zeros e nulos, sem divisao por zero");
   igual(R.comparaSaidas([{ competencia:"2026-05-01", saidas:0 }], { "2026-05-01": { saidas_realizadas: 50 } }, "2026").linhas[0].pct,
         null, "previsto zero: sem %");
+
+  // ---- rendimentos: FIIs apontados + renda fixa calculada, contra Rendimentos + Dividendos do plano
+  if (!ok(typeof R.comparaRendimentos === "function", "REALIZADO.comparaRendimentos existe")) return fim();
+  const pr = [{ competencia:"2025-12-01", previsto:{ div:10, rend:20 } },
+              { competencia:"2026-01-01", previsto:{ div:100, rend:300, outro:999 } },
+              { competencia:"2026-02-01", previsto:{ div:110, rend:310 } },
+              { competencia:"2026-03-01", previsto:{ div:120, rend:320 } },
+              { competencia:"2026-04-01", previsto:{ div:130, rend:330 } },
+              { competencia:"2026-05-01", previsto:{ div:140, rend:340 } },
+              { competencia:"2026-06-01", previsto:{ div:150, rend:350 } }];
+  // renda fixa: abril sem titulo vivo (sem linha), maio e o mes em curso, junho e futuro
+  const rd = [{ mes:"2026-02", bruto:400, liquido:320, ateHoje:400 }, { mes:"2026-03", bruto:500, liquido:400, ateHoje:500 },
+              { mes:"2026-05", bruto:600, liquido:480, ateHoje:150 }, { mes:"2026-06", bruto:700, liquido:560, ateHoje:0 }];
+  const fi = { "2026-01-01":90, "2026-02-01":115, "2026-03-01":"0", "2026-05-01":60, "2026-06-01":5 };
+  const op = { ano:"2026", mesHoje:"2026-05-01", fii:fi, catFii:"div", catsRf:["rend"], liquido:true, completoDesde:"2026-03" };
+  const rr = R.comparaRendimentos(pr, rd, op), L = c => rr.linhas.find(l => l.comp === c);
+  igual(rr.linhas.map(l => l.comp), ["2026-01-01","2026-02-01","2026-03-01","2026-04-01","2026-05-01","2026-06-01"],
+        "rendimentos: so os meses do ano escolhido, em ordem");
+  lista(rr.linhas.map(l => l.previsto), [400, 420, 440, 460, 480, 500], "previsto = Dividendos + Rendimentos do plano (outra receita fica fora)");
+  lista([L("2026-02-01").prevFii, L("2026-02-01").prevRf], [110, 310], "previsto separado em FIIs e renda fixa");
+  igual(rr.linhas.map(l => l.situacao), ["fechado","fechado","fechado","fechado","atual","futuro"], "situacao pelo mes de hoje");
+  igual(rr.linhas.map(l => l.fii), [90, 115, 0, null, 60, null], "FIIs apontados; texto vira numero; sem lancamento = null; futuro nao conta");
+  igual(rr.linhas.map(l => l.rf), [null, 320, 400, 0, 120, null],
+        "renda fixa liquida; antes do 1o titulo = null; mes sem titulo vivo = 0; em curso = ate hoje na aliquota do mes");
+  igual(rr.linhas.map(l => l.conta), [false, true, true, false, false, false],
+        "so mes fechado com FIIs E renda fixa entra no acumulado");
+  igual(rr.linhas.map(l => l.realizado), [null, 435, 400, null, 180, null], "realizado = FIIs + renda fixa; em curso mostra a parte");
+  lista([L("2026-02-01").dif, L("2026-03-01").dif], [15, -40], "diferenca = realizado - previsto");
+  perto(L("2026-03-01").pct, -40 / 440, "% do mes");
+  igual([L("2026-04-01").dif, L("2026-05-01").dif, L("2026-05-01").pct], [null, null, null], "fora do acumulado: sem diferenca");
+  igual(rr.linhas.map(l => l.parcial), [false, true, false, false, false, false], "parcial: renda fixa antes de completoDesde");
+  igual(rr.meses, 2, "dois meses fechados e completos");
+  lista([rr.previsto, rr.prevFii, rr.prevRf, rr.realizado, rr.fii, rr.rf, rr.dif], [860, 230, 630, 835, 115, 720, -25],
+        "acumulado so dos meses completos, com as partes");
+  perto(rr.pct, 835 / 860 - 1, "% do acumulado");
+  igual([rr.parcial, rr.atual && rr.atual.comp], [true, "2026-05-01"], "acumulado parcial e o mes em curso a parte");
+  const rb = R.comparaRendimentos(pr, rd, Object.assign({}, op, { liquido:false }));
+  igual(rb.linhas.map(l => l.rf), [null, 400, 500, 0, 150, null], "bruto: o mes inteiro; em curso = o ate hoje");
+  lista([rb.realizado, rb.dif], [1015, 155], "bruto no acumulado");
+  const sr = R.comparaRendimentos(pr, [], op);
+  igual([sr.meses, sr.dif, sr.pct, sr.linhas[1].rf, sr.linhas[1].realizado], [0, null, null, null, null],
+        "sem renda fixa: nenhum mes completo, sem divisao por zero");
+  const sf = R.comparaRendimentos(pr, rd, Object.assign({}, op, { catFii:null, fii:{} }));
+  igual([sf.meses, sf.linhas[1].prevFii, sf.linhas[1].previsto], [0, 0, 310], "sem a categoria Dividendos: FIIs nao apontados, previsto so da renda fixa");
+  const z0 = R.comparaRendimentos([{ competencia:"2026-01-01", previsto:{} }], [{ mes:"2026-01", bruto:0, liquido:0, ateHoje:0 }],
+    { ano:"2026", mesHoje:"2026-03-01", fii:{ "2026-01-01":0 }, catFii:"div", catsRf:["rend"], liquido:true });
+  igual([z0.linhas[0].rf, z0.linhas[0].realizado, z0.linhas[0].conta, z0.linhas[0].pct], [0, 0, true, null],
+        "bruto zero no liquido nao vira NaN; previsto zero: sem %");
 
   fim();
 })().catch(e => { ok(false, "erro: " + e.message); fim(); });
