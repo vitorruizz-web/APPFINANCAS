@@ -1088,23 +1088,34 @@ window.REALIZADO = (function () {
   //   proj  saida do motor (competencia, previsto{catId})
   //   rend  VENC.rendimentoMensal(...).meses: [{ mes:"AAAA-MM", bruto, liquido, ateHoje }]
   //   o     { ano, mesHoje:"AAAA-MM-01", fii:{comp: recebido}, catFii, catsRf:[ids],
-  //           liquido (renda fixa depois do IR), completoDesde:"AAAA-MM" (antes = parcial) }
+  //           liquido (renda fixa depois do IR), completoDesde:"AAAA-MM" (antes = parcial),
+  //           desde:"AAAA-MM" (antes dele nao ha % do patrimonio: ver abaixo) }
   // Mes FECHADO entra no acumulado so com os FIIs apontados E a renda fixa calculada --
   // igual com igual. O mes EM CURSO mostra o que ja rendeu (renda fixa ate hoje), sem
   // comparar: o plano e do mes inteiro. Mes futuro tem so o previsto. Renda fixa de mes
   // sem titulo vivo = 0; antes do 1o mes com titulo = sem dado (null).
+  // % DO PATRIMONIO (pctPat): o realizado sobre o APURADO do fim do mes anterior -- o
+  // patrimonio de verdade que rendeu. O do plano (planoPat): o previsto sobre o saldo inicial
+  // do proprio plano. So de `desde` em diante, o mes do primeiro vencimento guardado: antes
+  // dele os titulos que venceram sumiram do Open Finance, e o % sairia pequeno demais.
   function rfDoMes(r, sit, liquido) {
     const bruto = +r.bruto || 0, corrido = sit === "atual" ? (+r.ateHoje || 0) : bruto;
     if (!liquido) return corrido;
     return bruto ? corrido * (+r.liquido || 0) / bruto : 0;   // a aliquota do mes
   }
-  function comparaRendimentos(proj, rend, o) {
-    o = o || {};
-    const ano = String(o.ano), hoje = String(o.mesHoje || ""), fii = o.fii || {}, catsRf = o.catsRf || [];
+  const composto = l => l.reduce((p, x) => p * (1 + x), 1) - 1;       // 1% e 2% seguidos = 3,02%
+  const planoComposto = l => l.length && l.every(x => x.planoPat !== null) ? composto(l.map(x => x.planoPat)) : null;
+  const mesAntes = comp => {
+    const a = +comp.slice(0, 4), m = +comp.slice(5, 7);
+    return (m > 1 ? a : a - 1) + "-" + String(m > 1 ? m - 1 : 12).padStart(2, "0") + "-01";
+  };
+  // uma linha por mes do plano, de todos os anos: a base de janeiro e dezembro do ano anterior
+  function linhasRend(proj, rend, o) {
+    const hoje = String(o.mesHoje || ""), fii = o.fii || {}, catsRf = o.catsRf || [];
     const porMes = {};
     for (const r of rend || []) porMes[r.mes] = r;
     const ks = Object.keys(porMes).sort(), rfDesde = ks.length ? ks[0] : null;
-    const linhas = (proj || []).filter(m => String(m.competencia).slice(0, 4) === ano).map(m => {
+    return (proj || []).map((m, i) => {
       const comp = m.competencia, mes = comp.slice(0, 7), prev = m.previsto || {};
       const prevFii = o.catFii ? (+prev[o.catFii] || 0) : 0;
       const prevRf = catsRf.reduce((s, id) => s + (+prev[id] || 0), 0);
@@ -1118,13 +1129,20 @@ window.REALIZADO = (function () {
       const conta = sit === "fechado" && f !== null && rf !== null;
       const realizado = conta || (sit === "atual" && (f !== null || rf !== null)) ? (f || 0) + (rf || 0) : null;
       const previsto = prevFii + prevRf;
+      const ant = proj[i - 1], base = ant && ant.competencia === mesAntes(comp) ? num(ant.realizado) : null;
       return { comp: comp, situacao: sit, prevFii: prevFii, prevRf: prevRf, previsto: previsto,
                fii: f, rf: rf, realizado: realizado, conta: conta,
                parcial: sit !== "futuro" && rf !== null && !!o.completoDesde && mes < o.completoDesde,
                dif: conta ? realizado - previsto : null,
-               pct: conta && previsto ? realizado / previsto - 1 : null };
+               pct: conta && previsto ? realizado / previsto - 1 : null,
+               base: base, pctPat: conta && base > 0 && o.desde && mes >= o.desde ? realizado / base : null,
+               planoPat: +m.saldoInicial > 0 ? previsto / +m.saldoInicial : null };
     });
-    const lanc = linhas.filter(l => l.conta);
+  }
+  function comparaRendimentos(proj, rend, o) {
+    o = o || {};
+    const linhas = linhasRend(proj, rend, o).filter(l => l.comp.slice(0, 4) === String(o.ano));
+    const lanc = linhas.filter(l => l.conta), noPat = linhas.filter(l => l.pctPat !== null);
     const soma = k => lanc.reduce((s, l) => s + l[k], 0);
     const previsto = soma("previsto"), realizado = soma("realizado");
     return { linhas: linhas, meses: lanc.length, previsto: previsto, prevFii: soma("prevFii"), prevRf: soma("prevRf"),
@@ -1132,9 +1150,39 @@ window.REALIZADO = (function () {
              dif: lanc.length ? realizado - previsto : null,
              pct: lanc.length && previsto ? realizado / previsto - 1 : null,
              parcial: lanc.some(l => l.parcial),
+             pctPat: noPat.length ? composto(noPat.map(l => l.pctPat)) : null, planoPat: planoComposto(noPat),
              atual: linhas.find(l => l.situacao === "atual") || null };
   }
-  return { comparaSaidas: comparaSaidas, comparaRendimentos: comparaRendimentos };
+
+  // O INDICADOR DO RESUMO: quanto o patrimonio rendeu, sempre ja sem o IR, nos ultimos meses
+  // SEGUIDOS com % (ate `n`, 6) -- um mes sem FII ou sem apurado corta a sequencia. Quer dizer
+  // a mesma coisa com a Selic em qualquer lugar; a regua e a inflacao e o plano, nao o CDI.
+  //   o     o de comparaRendimentos (sem `ano`) + { n, ipca: [{ mes:"AAAA-MM", v: % }] }
+  //   ->    null, ou { meses, de, ate, pct e plano (compostos), rendeu (R$), cresceu (R$ do
+  //         patrimonio, quando o ultimo mes tem apurado), fatia (rendeu / cresceu; null se nao
+  //         cresceu), ipca e real ate `ipcaAte` -- o IPCA sai no meio do mes seguinte, e o mes
+  //         sem ele fica fora dos DOIS lados }
+  function sobrePatrimonio(proj, rend, o) {
+    o = Object.assign({}, o, { liquido: true });
+    const todas = linhasRend(proj, rend, o), n = o.n || 6;
+    let fim = todas.length - 1;
+    while (fim >= 0 && todas[fim].pctPat === null) fim--;
+    let ini = fim;
+    while (ini > 0 && fim - ini + 1 < n && todas[ini - 1].pctPat !== null) ini--;
+    if (fim < 0) return null;
+    const l = todas.slice(ini, fim + 1), final = num(proj[fim].realizado);
+    const rendeu = l.reduce((s, x) => s + x.realizado, 0), cresceu = final === null ? null : final - l[0].base;
+    const porMes = {}, com = [];
+    for (const x of o.ipca || []) porMes[x.mes] = +x.v / 100;
+    for (const x of l) { const v = porMes[x.comp.slice(0, 7)]; if (!isFinite(v)) break; com.push(v); }
+    const ipca = com.length ? composto(com) : null;
+    return { meses: l.map(x => ({ comp: x.comp, pct: x.pctPat, plano: x.planoPat, realizado: x.realizado, fii: x.fii, rf: x.rf })),
+             de: l[0].comp, ate: l[l.length - 1].comp, pct: composto(l.map(x => x.pctPat)), plano: planoComposto(l),
+             rendeu: rendeu, cresceu: cresceu, fatia: cresceu > 0 ? rendeu / cresceu : null,
+             ipca: ipca, ipcaAte: com.length ? l[com.length - 1].comp : null,
+             real: ipca === null ? null : (1 + composto(l.slice(0, com.length).map(x => x.pctPat))) / (1 + ipca) - 1 };
+  }
+  return { comparaSaidas: comparaSaidas, comparaRendimentos: comparaRendimentos, sobrePatrimonio: sobrePatrimonio };
 })();
 /*</realizado>*/
 

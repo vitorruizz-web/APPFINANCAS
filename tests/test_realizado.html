@@ -105,6 +105,69 @@ function fim(){
   igual([z0.linhas[0].rf, z0.linhas[0].realizado, z0.linhas[0].conta, z0.linhas[0].pct], [0, 0, true, null],
         "bruto zero no liquido nao vira NaN; previsto zero: sem %");
 
+  // ---- % do patrimonio: o que rendeu no mes sobre o APURADO do fim do mes anterior; o plano, sobre a base dele
+  if (!ok(typeof R.sobrePatrimonio === "function", "REALIZADO.sobrePatrimonio existe")) return fim();
+  const ms = ["2025-12", "2026-01", "2026-02", "2026-03", "2026-04", "2026-05", "2026-06", "2026-07", "2026-08", "2026-09"];
+  const apur = [10000, 10200, 10400, 10600, 10800, 11000, 11300, 11600, 12000, null];
+  const plan = [9000, 10000, 10250, 10500, 10750, 11000, 11250, 11500, 11750, 12000];
+  const pat = troca => ms.map((k, i) => ({ competencia: k + "-01", previsto: { div: 40, rend: 60 }, saldoInicial: plan[i],
+                                           realizado: troca && k in troca ? troca[k] : apur[i] }));
+  const rp = ms.map(k => ({ mes: k, bruto: 100, liquido: 80, ateHoje: 100 }));
+  const fp = ms.slice(0, 9).reduce((o, k) => (o[k + "-01"] = 50, o), {});          // setembro em curso, ainda sem FII
+  const oP = extra => Object.assign({ ano: "2026", mesHoje: "2026-09-01", fii: fp, catFii: "div", catsRf: ["rend"], liquido: true,
+                                      desde: "2026-01" }, extra || {});
+  const semFii = (...ks) => { const f = Object.assign({}, fp); ks.forEach(k => delete f[k + "-01"]); return f; };
+  const exato = (a, b, msg) => ok(typeof a === "number" && Math.abs(a - b) < 1e-9, `${msg} (obtido ${a}, esperado ${b})`);
+  const composto = l => l.reduce((p, x) => p * (1 + x), 1) - 1;
+  const cp = R.comparaRendimentos(pat(), rp, oP()), M = k => cp.linhas.find(l => l.comp === k + "-01");
+  exato(M("2026-01").pctPat, 130 / 10000, "janeiro: (FIIs 50 + renda fixa liquida 80) / apurado de dezembro, que e do outro ano");
+  exato(M("2026-08").pctPat, 130 / 11600, "agosto sobre o apurado de julho");
+  exato(M("2026-02").planoPat, 100 / 10250, "o plano: previsto do mes sobre o saldo inicial do proprio plano");
+  igual([M("2026-09").pctPat, M("2026-09").planoPat === 100 / 12000], [null, true], "mes em curso: sem %; o plano dele existe");
+  exato(cp.pctPat, composto([10000, 10200, 10400, 10600, 10800, 11000, 11300, 11600].map(b => 130 / b)), "acumulado do ano: composto, nao a soma");
+  exato(cp.planoPat, composto(plan.slice(1, 9).map(b => 100 / b)), "... e o plano composto nos mesmos meses");
+  exato(R.comparaRendimentos(pat(), rp, oP({ liquido: false })).linhas[0].pctPat, 150 / 10000, "em Bruto, o % tambem e bruto");
+  const cd = R.comparaRendimentos(pat(), rp, oP({ desde: "2026-07" }));
+  igual(cd.linhas.map(l => l.pctPat === null), [true, true, true, true, true, true, false, false, true], "antes de `desde` (faltam titulos que venceram) nao ha %");
+  exato(cd.planoPat, composto([100 / 11500, 100 / 11750]), "... nem no acumulado, e o plano segue os mesmos meses");
+  const cs = R.comparaRendimentos(pat(), rp, oP({ desde: null }));
+  igual([cs.linhas.every(l => l.pctPat === null), cs.pctPat, cs.planoPat], [true, null, null], "sem saber desde quando os titulos estao completos: nenhum %");
+  igual(R.comparaRendimentos(pat({ "2026-02": null }), rp, oP()).linhas.map(l => l.pctPat === null).indexOf(true), 2, "mes sem o apurado do mes anterior (marco): sem %");
+  igual(R.comparaRendimentos(pat().filter(m => m.competencia !== "2026-03-01"), rp, oP()).linhas.find(l => l.comp === "2026-04-01").pctPat, null,
+        "faltou um mes na lista: o anterior da lista nao serve de base");
+
+  // o indicador do Resumo: os ultimos meses seguidos, ate 6, sempre liquido
+  const S = (p, o, r) => R.sobrePatrimonio(p || pat(), r || rp, oP(o));
+  const s = S(), soma6 = [10400, 10600, 10800, 11000, 11300, 11600].map(b => 130 / b);
+  igual([s.de, s.ate, s.meses.length], ["2026-03-01", "2026-08-01", 6], "os 6 ultimos meses fechados e completos");
+  igual(Object.keys(s.meses[0]), ["comp", "pct", "plano", "realizado", "fii", "rf"], "o que cada mes traz");
+  lista([s.meses[5].pct * 1e4, s.meses[5].plano * 1e4, s.meses[5].realizado, s.meses[5].fii, s.meses[5].rf], [1e4 * 130 / 11600, 1e4 * 100 / 11750, 130, 50, 80], "agosto");
+  exato(s.pct, composto(soma6), "acumulado composto"); ok(s.pct > soma6.reduce((a, x) => a + x, 0), "... maior que a soma");
+  exato(s.plano, composto(plan.slice(3, 9).map(b => 100 / b)), "o plano nos mesmos meses");
+  igual([s.rendeu, s.cresceu, s.fatia], [780, 1600, 780 / 1600], "rendeu 780 dos 1.600 que o patrimonio cresceu");
+  exato(S(null, { liquido: false }).pct, s.pct, "o cartao e sempre liquido");
+  exato(S(null, { n: 2 }).pct, composto(soma6.slice(4)), "n = quantos meses no maximo");
+  const de = (p, o, r) => { const x = S(p, o, r); return x && [x.de, x.ate]; };
+  igual(de(null, { fii: semFii("2026-06") }), ["2026-07-01", "2026-08-01"], "mes sem FII corta a sequencia");
+  igual(de(null, { fii: semFii("2026-08") }), ["2026-02-01", "2026-07-01"], "ultimo mes fechado ainda sem FII: termina no anterior");
+  igual(de(pat({ "2026-06": null })), ["2026-08-01", "2026-08-01"], "sem o apurado de junho, julho nao tem base: fica so agosto");
+  igual(de(null, { desde: "2026-05" }), ["2026-05-01", "2026-08-01"], "nunca antes de `desde`");
+  igual([S(null, { desde: null }), S(null, { desde: "2026-09" }), S(null, {}, []), R.sobrePatrimonio([], rp, oP())], [null, null, null, null],
+        "sem mes nenhum: null (o cartao nao aparece)");
+  const caiu = S(pat({ "2026-08": 10300 })), aberto = S(pat({ "2026-08": null }));
+  igual([caiu.cresceu, caiu.fatia], [-100, null], "patrimonio que nao cresceu: sem a fatia");
+  igual([aberto.ate, aberto.cresceu, aberto.fatia], ["2026-08-01", null, null], "agosto ainda sem apurado: o % existe (a base e julho), a fatia nao");
+  // inflacao: IPCA composto nos mesmos meses; o que o BC ainda nao publicou fica fora dos dois lados
+  const IP = [["2026-02", 9], ["2026-03", 0.1], ["2026-04", 0.2], ["2026-05", -0.3], ["2026-06", 0.4], ["2026-07", 0.5], ["2026-08", 0.6]].map(x => ({ mes: x[0], v: x[1] }));
+  const i6 = composto([0.001, 0.002, -0.003, 0.004, 0.005, 0.006]), c6 = S(null, { ipca: IP });
+  exato(c6.ipca, i6, "IPCA composto dos mesmos 6 meses"); exato(c6.real, (1 + c6.pct) / (1 + i6) - 1, "acima da inflacao = (1 + rendeu) / (1 + IPCA) - 1");
+  igual(c6.ipcaAte, "2026-08-01", "IPCA ate o ultimo mes");
+  const c5 = S(null, { ipca: IP.slice(0, 6) }), i5 = composto([0.001, 0.002, -0.003, 0.004, 0.005]);
+  exato(c5.ipca, i5, "agosto ainda sem IPCA: compara ate julho"); exato(c5.real, (1 + composto(soma6.slice(0, 5))) / (1 + i5) - 1, "... dos dois lados");
+  igual([c5.ipcaAte, c5.ate], ["2026-07-01", "2026-08-01"], "... e diz ate quando");
+  igual(S(null, { ipca: IP.filter(x => x.mes !== "2026-05") }).ipcaAte, "2026-04-01", "falta o IPCA do meio: para antes dele, sem pular mes");
+  igual([s.ipca, s.real, s.ipcaAte], [null, null, null], "sem IPCA nenhum: sem a comparacao");
+
   fim();
 })().catch(e => { ok(false, "erro: " + e.message); fim(); });
 </script>
