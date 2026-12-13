@@ -678,6 +678,7 @@ table.per-t tr.det td{position:static;border-right:0;background:var(--surface);p
 table.per-t tr.det .det-box{position:sticky;left:11px;max-width:calc(100vw - 64px)}
 table.per-t tr.det .det-g{font-size:12px;color:var(--ink-3);margin:10px 0 0}
 table.per-t tr.det .rrow:last-child{border-bottom:0}
+table.per-t tr.det .vr-nm,table.per-t tr.det .vr-sub:not(.r){white-space:normal}
 .nota.per-ler{margin-top:10px;line-height:1.6}
 table.per-t td.tem-nota:not(:first-child){position:relative}
 table.per-t td.tem-nota::after{content:"";position:absolute;top:0;right:0;border-style:solid;
@@ -2581,10 +2582,12 @@ window.VENC = (function () {
   // PONDERADA PELO VALOR -- para ver se o dinheiro que volta esta sendo reaplicado a uma
   // taxa melhor. Vencimento = o que cai na conta (liquido; juros mensais = principal +
   // ultimo juro, os cupons do meio estao no calendario); aplicacao = o valor aplicado, a
-  // taxa da compra. O "equivalente" traduz cada titulo para % do CDI na vida dele (da
-  // compra -- sem ela, da posicao -- ao vencimento) pela curva: o CDI que valeu no
-  // passado, a projecao no futuro. O guardado do Open Finance (saldo 0, posicao no
-  // vencimento) parte da compra; o da planilha, do saldo da ultima posicao em que apareceu.
+  // taxa da compra. A regua e liquidaAA: quanto cada titulo rende por ano, JA SEM O IR, na
+  // vida dele (da compra -- sem ela, da posicao -- ao vencimento) pela curva: o CDI que
+  // valeu no passado, a projecao no futuro. equivCDI e a mesma vida em % do CDI, antes do IR
+  // (so nos detalhes: entre epocas diferentes engana, porque o CDI muda -- 13/12/2026). O
+  // guardado do Open Finance (saldo 0, posicao no vencimento) parte da compra; o da
+  // planilha, do saldo da ultima posicao em que apareceu.
   // opts = { de, ate: "AAAA-MM" (inclusive; invertidos, troca), completoDesde: "AAAA-MM" }
   function periodo(cdbs, resgatados, ctx, opts) {
     let de = opts.de, ate = opts.ate;
@@ -2592,11 +2595,17 @@ window.VENC = (function () {
     const completo = opts.completoDesde || null, degraus = ctx.degraus;
     const dentro = s => !!s && String(s).slice(0, 7) >= de && String(s).slice(0, 7) <= ate;
     const temCompra = c => !!c.data_aplicacao && +c.valor_aplicado > 0;
-    const equiv = c => {
-      if (!degraus) return null;
+    const vida = c => {
       const ini = c.data_aplicacao || c.data_posicao, a = ini ? dn(ini) : ctx.posicao, T = dn(c.vencimento);
-      if (!isFinite(a) || !isFinite(T) || T <= a) return null;
-      return pctDoCDI(fator(c, a, T, degraus), segmentosCDI(a, T, degraus));
+      return isFinite(a) && isFinite(T) && T > a ? [a, T] : null;
+    };
+    const equiv = c => { const v = degraus && vida(c); return v ? pctDoCDI(fator(c, v[0], v[1], degraus), segmentosCDI(v[0], v[1], degraus)) : null; };
+    const liquida = c => {
+      const v = vida(c), n = v ? du(v[0], v[1]) : 0;
+      if (!n || (c.indexador !== "pre" && !degraus)) return null;
+      // a faixa do IR e a do dia em que o dinheiro cai, como no valor do vencimento
+      const al = c.isento_ir ? 0 : c.data_aplicacao ? aliquotaIR(proxUtil(v[1]) - v[0]) : ctx.irPresumido;
+      return Math.pow(1 + (fator(c, v[0], v[1], degraus) - 1) * (1 - al), 252 / n) - 1;
     };
     const venceu = [], aplicado = [];
     let semData = 0;
@@ -2611,40 +2620,30 @@ window.VENC = (function () {
           { data_posicao: c.data_aplicacao, saldo_liquido: +c.valor_aplicado, valor_bruto: +c.valor_aplicado }) : c;
         const ev = projetar(base, ctx).eventos, e = ev[ev.length - 1];
         venceu.push({ cdb: c, dia: dn(c.vencimento), valor: e ? e.liquido : 0, bruto: e ? e.bruto : 0, ir: e ? e.ir : 0,
-                      equivCDI: equiv(c), guardado });
+                      equivCDI: equiv(c), liquidaAA: liquida(c), guardado });
       }
       if (temCompra(c) && dentro(c.data_aplicacao))
         aplicado.push({ cdb: c, dia: dn(c.data_aplicacao), valor: +c.valor_aplicado, bruto: null, ir: null,
-                        equivCDI: equiv(c), guardado });
+                        equivCDI: equiv(c), liquidaAA: liquida(c), guardado });
     }
     const ordem = (x, y) => x.dia - y.dia || String(x.cdb.nome).localeCompare(String(y.cdb.nome), "pt-BR");
     venceu.sort(ordem); aplicado.sort(ordem);
-    const lado = linhas => {
-      let valor = 0, Wq = 0, Wp = 0, semEquiv = 0;
-      const tipos = {};
-      for (const l of linhas) {
-        valor += l.valor;
-        if (l.equivCDI === null) semEquiv++; else { Wq += l.valor; Wp += l.valor * l.equivCDI; }
-        const k = l.cdb.indexador === "pre" ? "pre" : l.cdb.indexador === "cdi+" ? "cdi+" : "cdi";
-        const g = tipos[k] || (tipos[k] = { n: 0, valor: 0, taxa: 0, spread: 0, ts: 0, ss: 0 });
-        g.n++; g.valor += l.valor; g.taxa += l.valor * (+l.cdb.taxa || 0); g.spread += l.valor * (+l.cdb.spread || 0);
-        g.ts += +l.cdb.taxa || 0; g.ss += +l.cdb.spread || 0;
-      }
-      // grupo de valor zero: a media simples da taxa contratada (nunca nula: a tela e o
-      // Excel fariam a diferenca contra zero)
-      return { valor, n: linhas.length, equivCDI: Wq ? Wp / Wq : null, semEquiv,
-               porTipo: ["cdi", "pre", "cdi+"].filter(k => tipos[k]).map(k => ({ tipo: k, n: tipos[k].n, valor: tipos[k].valor,
-                 taxa: tipos[k].valor ? tipos[k].taxa / tipos[k].valor : tipos[k].ts / tipos[k].n,
-                 spread: tipos[k].valor ? tipos[k].spread / tipos[k].valor : tipos[k].ss / tipos[k].n })) };
+    // media de `campo` ponderada pelo valor, so de quem tem a taxa (tudo com valor zero: a simples)
+    const media = (linhas, campo) => {
+      const l = linhas.filter(x => x[campo] !== null), W = l.reduce((s, x) => s + x.valor, 0);
+      return W ? l.reduce((s, x) => s + x.valor * x[campo], 0) / W : l.length ? l.reduce((s, x) => s + x[campo], 0) / l.length : null;
     };
+    const resumo = linhas => ({ valor: linhas.reduce((s, l) => s + l.valor, 0), n: linhas.length,
+                                equivCDI: media(linhas, "equivCDI"), liquidaAA: media(linhas, "liquidaAA") });
+    const tipoDe = l => l.cdb.indexador === "pre" || l.cdb.indexador === "cdi+" ? l.cdb.indexador : "cdi";
+    const lado = linhas => Object.assign(resumo(linhas), {
+      semEquiv: linhas.filter(l => l.equivCDI === null).length,
+      porTipo: ["cdi", "pre", "cdi+"].map(k => [k, linhas.filter(l => tipoDe(l) === k)]).filter(x => x[1].length)
+        .map(x => Object.assign({ tipo: x[0] }, resumo(x[1]))) });
+    const doMes = (linhas, k) => resumo(linhas.filter(l => iso(l.dia).slice(0, 7) === k));
     const meses = [];
-    for (let k = de, guarda = 0; k <= ate && guarda < 1200; k = proxMesDe(k), guarda++) {
-      const v = lado(venceu.filter(l => iso(l.dia).slice(0, 7) === k));
-      const a = lado(aplicado.filter(l => iso(l.dia).slice(0, 7) === k));
-      meses.push({ mes: k, parcial: !!(completo && k < completo),
-                   venceu: { valor: v.valor, n: v.n, equivCDI: v.equivCDI },
-                   aplicado: { valor: a.valor, n: a.n, equivCDI: a.equivCDI } });
-    }
+    for (let k = de, guarda = 0; k <= ate && guarda < 1200; k = proxMesDe(k), guarda++)
+      meses.push({ mes: k, parcial: !!(completo && k < completo), venceu: doMes(venceu, k), aplicado: doMes(aplicado, k) });
     return { de, ate, venceu: lado(venceu), aplicado: lado(aplicado), meses,
              titulos: { venceu, aplicado }, semData, parcial: meses.some(m => m.parcial) };
   }
@@ -6354,6 +6353,7 @@ function ppTxt(v, casas){
 }
 const nTit = n => n + (n === 1 ? " título" : " títulos");
 const cdiTxt = v => v === null ? "—" : pctTxt(v * 100, 1) + " do CDI";
+const liqTxt = v => v === null ? "—" : aaTxt(v);
 const difDe = (a, b) => a === null || a === undefined || b === null || b === undefined ? null : (a - b) * 100;
 // Toda celula das tabelas do periodo aceita uma observacao (fin_notas): data-nota leva a
 // chave tabela|linha|coluna (VENC.chaveNota); com observacao, a marca no canto e o texto
@@ -6364,11 +6364,11 @@ function tdN(chave, cls, html){
   return '<td data-nota="' + esc(chave) + '"' + (c ? ' class="' + c + '"' : '') +
     (t ? ' title="' + esc(t) + '"' : '') + '>' + html + '</td>';
 }
-// celulas: valor (R$ sem simbolo, pelo dis()), % do CDI e diferenca em pontos
+// celulas: valor (R$ sem simbolo, pelo dis()), % ao ano sem o IR, % do CDI e diferenca em pontos
 const tdV = (k, v, cls) => tdN(k, (v ? "" : "z ") + (cls || ""), v ? esc(fmtn(v)) : "·");
 const tdCDI = (k, v) => tdN(k, v === null ? "z" : "", v === null ? "·" : pctTxt(v * 100, 1));
-const tdDif = (k, v, casas) => tdN(k, "colsep " + (v === null ? "z" : v >= 0 ? "pos" : "neg"),
-  v === null ? "·" : esc(ppTxt(v, casas)));
+const tdLiq = (k, v) => tdN(k, v === null ? "z" : "", v === null ? "·" : pctTxt(v * 100, 2));
+const tdDif = (k, v) => tdN(k, "colsep " + (v === null ? "z" : v >= 0 ? "pos" : "neg"), v === null ? "·" : esc(ppTxt(v, 2)));
 function blocoPeriodo(hoje){
   const r = periodoAtual(), mesH = VENC.iso(hoje).slice(0, 7), completo = completoVenc();
   const at = PER_ATALHOS.find(a => { const x = VENC.atalhoPeriodo(a[0], mesH); return x[0] === r.de && x[1] === r.ate; });
@@ -6378,15 +6378,15 @@ function blocoPeriodo(hoje){
     '<div class="per-atalhos">' + PER_ATALHOS.map(a => '<button class="per-atalho' + (at && at[0] === a[0] ? ' on' : '') +
       '" data-k="' + a[0] + '">' + a[1] + '</button>').join("") + '</div>';
   const parc = r.parcial ? ' · <span class="abr">parcial</span>' : '';
-  const dT = difDe(r.aplicado.equivCDI, r.venceu.equivCDI);
+  const dT = difDe(r.aplicado.liquidaAA, r.venceu.liquidaAA);
   const fatos = [
-    // o valor dos vencimentos e o que caiu na conta (sem o IR); as taxas, as contratadas (antes do IR):
-    // a tela diz os dois, lado a lado (pergunta do Vitor, 20/11/2026)
+    // tudo ja sem o IR: o valor que caiu na conta e quanto cada lado rende por ano. O % do CDI ficou
+    // so no detalhe de cada titulo: entre epocas diferentes ele engana, porque o CDI muda (13/12/2026)
     ["Vencimentos", esc(fmt(r.venceu.valor)), '<small>' + nTit(r.venceu.n) + (r.venceu.n ? ' · já sem o IR' : '') + parc + '</small>'],
     ["Aplicações", esc(fmt(r.aplicado.valor)), '<small>' + nTit(r.aplicado.n) + parc + '</small>'],
-    ["Taxa dos vencimentos", cdiTxt(r.venceu.equivCDI), '<small>antes do IR, ponderada pelo valor</small>'],
-    ["Taxa das aplicações", cdiTxt(r.aplicado.equivCDI), dT === null ? '<small>antes do IR, ponderada pelo valor</small>'
-      : '<small class="' + (dT >= 0 ? "pos" : "neg") + '">' + esc(ppTxt(dT, 1)) + ' sobre os vencimentos</small>'],
+    ["Taxa dos vencimentos", liqTxt(r.venceu.liquidaAA), '<small>já sem o IR, ponderada pelo valor</small>'],
+    ["Taxa das aplicações", liqTxt(r.aplicado.liquidaAA), dT === null ? '<small>já sem o IR, ponderada pelo valor</small>'
+      : '<small class="' + (dT >= 0 ? "pos" : "neg") + '">' + esc(ppTxt(dT, 2)) + ' sobre os vencimentos</small>'],
   ];
   let h = sel + '<div class="fatos">' + fatos.map(f =>
     '<div class="fato"><div class="k">' + f[0] + '</div><div class="v">' + f[1] + f[2] + '</div></div>').join("") + '</div>';
@@ -6396,33 +6396,30 @@ function blocoPeriodo(hoje){
     tabelaTitPer(r.titulos.venceu, "venc", hoje) + tabelaTitPer(r.titulos.aplicado, "apl", hoje);
   return h + '<div class="nota fria">' + avisosPeriodo(r, completo).map(esc).join("<br>") + '</div>' + comoLerPeriodo();
 }
-// por indexador: a taxa contratada media de cada lado (como esta no papel) e, no fim,
-// todos juntos no equivalente em % do CDI
+// por indexador e, no fim, todos juntos: quanto cada lado rende por ano, ja sem o IR
 function tabelaCmpPer(r){
   const g = (lado, t) => lado.porTipo.find(x => x.tipo === t) || null;
   const tipos = ["cdi", "pre", "cdi+"].filter(t => g(r.venceu, t) || g(r.aplicado, t));
   // a comparacao depende do periodo: a observacao fica presa a ele
   const K = (linha, col) => VENC.chaveNota("cmp", r.de + ":" + r.ate + ":" + linha, col);
-  let h = '<thead><tr><th>Indexador</th><th class="colsep">Vencimentos</th><th>Taxa média</th>' +
-    '<th class="colsep">Aplicações</th><th>Taxa média</th><th class="colsep">Diferença</th></tr></thead><tbody>';
+  let h = '<thead><tr><th>Indexador</th><th class="colsep">Vencimentos</th><th>% ao ano</th>' +
+    '<th class="colsep">Aplicações</th><th>% ao ano</th><th class="colsep">Diferença</th></tr></thead><tbody>';
   for (const t of tipos){
     const v = g(r.venceu, t), a = g(r.aplicado, t);
-    h += '<tr>' + tdN(K(t, "ind"), "", ROT_TIPO[t]) + tdV(K(t, "venc"), v && v.valor, "colsep") +
-      tdN(K(t, "venctx"), v ? "" : "z", v ? mediaContratada(v) : "·") + tdV(K(t, "apl"), a && a.valor, "colsep") +
-      tdN(K(t, "apltx"), a ? "" : "z", a ? mediaContratada(a) : "·") +
-      tdDif(K(t, "dif"), v && a ? (a.taxa - v.taxa) * 100 : null, t === "cdi" ? 1 : 2) + '</tr>';
+    const tv = v ? v.liquidaAA : null, ta = a ? a.liquidaAA : null;
+    h += '<tr>' + tdN(K(t, "ind"), "", ROT_TIPO[t]) + tdV(K(t, "venc"), v && v.valor, "colsep") + tdLiq(K(t, "venctx"), tv) +
+      tdV(K(t, "apl"), a && a.valor, "colsep") + tdLiq(K(t, "apltx"), ta) + tdDif(K(t, "dif"), difDe(ta, tv)) + '</tr>';
   }
-  const eq = (k, v) => tdN(k, v === null ? "z" : "", v === null ? "·" : cdiTxt(v));
-  h += '<tr class="tot">' + tdN(K("todos", "ind"), "", "Todos (equivalente)") +
-    tdV(K("todos", "venc"), r.venceu.valor, "colsep") + eq(K("todos", "venctx"), r.venceu.equivCDI) +
-    tdV(K("todos", "apl"), r.aplicado.valor, "colsep") + eq(K("todos", "apltx"), r.aplicado.equivCDI) +
-    tdDif(K("todos", "dif"), difDe(r.aplicado.equivCDI, r.venceu.equivCDI), 1) + '</tr>';
-  return '<div class="hdr"><h2>Comparação</h2><span class="aux">taxas antes do IR, média ponderada pelo valor</span></div>' +
+  h += '<tr class="tot">' + tdN(K("todos", "ind"), "", "Todos") +
+    tdV(K("todos", "venc"), r.venceu.valor, "colsep") + tdLiq(K("todos", "venctx"), r.venceu.liquidaAA) +
+    tdV(K("todos", "apl"), r.aplicado.valor, "colsep") + tdLiq(K("todos", "apltx"), r.aplicado.liquidaAA) +
+    tdDif(K("todos", "dif"), difDe(r.aplicado.liquidaAA, r.venceu.liquidaAA)) + '</tr>';
+  return '<div class="hdr"><h2>Comparação</h2><span class="aux">já sem o IR, média ponderada pelo valor</span></div>' +
     '<div class="tabwrap"><table class="plano per-t">' + h + '</tbody></table></div>';
 }
 function tabelaMesesPer(r, mesH){
-  let h = '<thead><tr><th>Mês</th><th class="colsep">Vencimentos</th><th>% do CDI</th>' +
-    '<th class="colsep">Aplicações</th><th>% do CDI</th><th class="colsep">Diferença</th></tr></thead><tbody>';
+  let h = '<thead><tr><th>Mês</th><th class="colsep">Vencimentos</th><th>% ao ano</th>' +
+    '<th class="colsep">Aplicações</th><th>% ao ano</th><th class="colsep">Diferença</th></tr></thead><tbody>';
   const K = (linha, col) => VENC.chaveNota("mes", linha, col);
   for (const m of r.meses){
     // a 1a coluna abre o detalhe do mes (titulo a titulo, logo abaixo); as outras celulas
@@ -6433,29 +6430,31 @@ function tabelaMesesPer(r, mesH){
       (tem ? '<td class="per-drill" data-drill="' + m.mes + '" role="button" tabindex="0" aria-expanded="' + aberto + '">' +
                '<span class="seta">' + (aberto ? "▾" : "▸") + '</span>' + rot + '</td>'
            : '<td>' + rot + '</td>') +
-      tdV(K(m.mes, "venc"), m.venceu.valor, "colsep") + tdCDI(K(m.mes, "venctx"), m.venceu.equivCDI) +
-      tdV(K(m.mes, "apl"), m.aplicado.valor, "colsep") + tdCDI(K(m.mes, "apltx"), m.aplicado.equivCDI) +
-      tdDif(K(m.mes, "dif"), difDe(m.aplicado.equivCDI, m.venceu.equivCDI), 1) + '</tr>';
+      tdV(K(m.mes, "venc"), m.venceu.valor, "colsep") + tdLiq(K(m.mes, "venctx"), m.venceu.liquidaAA) +
+      tdV(K(m.mes, "apl"), m.aplicado.valor, "colsep") + tdLiq(K(m.mes, "apltx"), m.aplicado.liquidaAA) +
+      tdDif(K(m.mes, "dif"), difDe(m.aplicado.liquidaAA, m.venceu.liquidaAA)) + '</tr>';
     if (aberto) h += '<tr class="det"><td colspan="6"><div class="det-box">' + detalheMesPer(r, m.mes) + '</div></td></tr>';
   }
   // a linha do total depende do periodo: a observacao fica presa a ele
   const T = "tot:" + r.de + ":" + r.ate;
   h += '<tr class="tot"><td>Período</td>' +
-    tdV(K(T, "venc"), r.venceu.valor, "colsep") + tdCDI(K(T, "venctx"), r.venceu.equivCDI) +
-    tdV(K(T, "apl"), r.aplicado.valor, "colsep") + tdCDI(K(T, "apltx"), r.aplicado.equivCDI) +
-    tdDif(K(T, "dif"), difDe(r.aplicado.equivCDI, r.venceu.equivCDI), 1) + '</tr>';
-  return '<div class="hdr"><h2>Mês a mês</h2><span class="aux">taxa em % do CDI, antes do IR · vencimentos já sem o IR</span></div>' +
+    tdV(K(T, "venc"), r.venceu.valor, "colsep") + tdLiq(K(T, "venctx"), r.venceu.liquidaAA) +
+    tdV(K(T, "apl"), r.aplicado.valor, "colsep") + tdLiq(K(T, "apltx"), r.aplicado.liquidaAA) +
+    tdDif(K(T, "dif"), difDe(r.aplicado.liquidaAA, r.venceu.liquidaAA)) + '</tr>';
+  return '<div class="hdr"><h2>Mês a mês</h2><span class="aux">já sem o IR, média ponderada pelo valor</span></div>' +
     '<div class="tabwrap"><table class="plano per-t">' + h + '</tbody></table></div>';
 }
-// O detalhe de um mes da tabela Mes a mes: titulo a titulo, com a data, a corretora, a
-// taxa contratada e o equivalente em % do CDI -- os que venceram e os que foram aplicados.
+// O detalhe de um mes da tabela Mes a mes: titulo a titulo, com a data, a corretora, a taxa
+// contratada (e o equivalente em % do CDI, antes do IR, quando o papel nao e so "% do CDI") e
+// quanto rende por ano sem o IR -- os que venceram e os que foram aplicados.
 function detalheMesPer(r, mes){
   const t = VENC.titulosDoMes(r, mes), hoje = VENC.dn(hojeISO());
-  const linha = (l, venc) => { const c = l.cdb;
+  const linha = (l, venc) => { const c = l.cdb, traduz = l.equivCDI !== null && (c.indexador !== "cdi" || +c.spread > 0);
+    const taxa = descTaxa(c) + (traduz ? " (" + cdiTxt(l.equivCDI) + ")" : "");
     return '<div class="rrow"><span class="vr-nm">' + esc(c.nome) + '</span><span class="vr-v">' + esc(fmt(l.valor)) + '</span>' +
-      '<span class="vr-sub">' + [diaBR(l.dia).slice(0, 5), corretoraCurta(c), descTaxa(c)].filter(Boolean).map(esc).join(" · ") +
+      '<span class="vr-sub">' + [diaBR(l.dia).slice(0, 5), corretoraCurta(c), taxa].filter(Boolean).map(esc).join(" · ") +
         (venc && l.dia > hoje ? ' · <em>a vencer</em>' : '') + '</span>' +
-      '<span class="vr-sub r">' + (l.equivCDI === null ? "—" : pctTxt(l.equivCDI * 100, 1) + " do CDI") + '</span></div>'; };
+      '<span class="vr-sub r">' + (l.liquidaAA === null ? "—" : aaTxt(l.liquidaAA) + " sem IR") + '</span></div>'; };
   const grupo = (tit, ls, venc) => ls.length
     ? '<div class="det-g">' + tit + ' · ' + nTit(ls.length) + '</div>' + ls.map(l => linha(l, venc)).join("") : "";
   return grupo("Vencimentos — o que caiu na conta", t.venceu, true) + grupo("Aplicações — o valor aplicado", t.aplicado, false);
@@ -6465,14 +6464,15 @@ function tabelaTitPer(linhas, lado, hoje){
   if (!linhas.length) return '<div class="hdr"><h2>' + tit + '</h2></div>' +
     '<div class="vazio">' + (venc ? 'Nada vence' : 'Nada foi aplicado') + ' neste período.</div>';
   let h = '<thead><tr><th>' + (venc ? 'Vencimento' : 'Aplicação') + '</th><th class="nm">Título</th><th class="nm">Corretora</th>' +
-    '<th class="nm">Taxa</th><th>% do CDI</th><th>' + (venc ? 'Cai na conta' : 'Aplicado') + '</th>' +
+    '<th class="nm">Taxa</th><th>% ao ano sem IR</th><th>% do CDI</th><th>' + (venc ? 'Cai na conta' : 'Aplicado') + '</th>' +
     (venc ? '' : '<th>Vence</th>') + '</tr></thead><tbody>';
   for (const l of linhas){
     const c = l.cdb, futuro = venc && l.dia > hoje, K = col => VENC.chaveNota(lado, VENC.linhaNota(c), col);
     h += '<tr' + (futuro ? ' class="fut"' : '') + '>' +
       tdN(K("data"), "", diaBR(l.dia) + (futuro ? ' <small>a vencer</small>' : '')) +
       tdN(K("titulo"), "nm", esc(c.nome)) + tdN(K("corretora"), "nm", esc(corretoraCurta(c) || "—")) +
-      tdN(K("taxa"), "nm", esc(descTaxa(c))) + tdCDI(K("equiv"), l.equivCDI) + tdN(K("valor"), "forte", esc(fmtn(l.valor))) +
+      tdN(K("taxa"), "nm", esc(descTaxa(c))) + tdLiq(K("liq"), l.liquidaAA) + tdCDI(K("equiv"), l.equivCDI) +
+      tdN(K("valor"), "forte", esc(fmtn(l.valor))) +
       (venc ? '' : tdN(K("vence"), "", VENC.dataBR(c.vencimento))) + '</tr>';
   }
   return '<div class="hdr"><h2>' + tit + '</h2><span class="aux">' + nTit(linhas.length) + '</span></div>' +
@@ -6551,33 +6551,33 @@ function avisosPeriodo(r, completo){
   const ini = r.titulos.venceu.concat(r.titulos.aplicado).map(l => l.cdb.data_aplicacao || l.cdb.data_posicao)
     .filter(Boolean).sort()[0];
   if (ini && ini < cdiDesde())
-    av.push("O Banco Central ainda não mandou o CDI desde " + VENC.dataBR(ini) + ": o “% do CDI” dos títulos mais antigos " +
-      "é aproximado. Toque em Atualizar, em Premissas.");
+    av.push("O Banco Central ainda não mandou o CDI desde " + VENC.dataBR(ini) + ": a taxa dos títulos mais antigos " +
+      "é aproximada. Toque em Atualizar, em Premissas.");
   return av;
 }
 // Como ler as tabelas do periodo: a explicacao fica na propria tela (pedido do Vitor), no pe
 // da visao, depois dos avisos. Texto fixo -- nada vindo do banco.
 const COMO_LER_PERIODO = [
   ["Vencimentos", "o que caiu na conta com os títulos que venceram no mês, já sem o IR (juros mensais: principal + " +
-    "último juro; os juros dos meses do meio estão no Calendário). O IR sai só deste valor em R$, não da taxa."],
-  ["Aplicações", "o valor aplicado nos títulos comprados no mês (pela data da compra), à taxa que você pegou na compra."],
-  ["% do CDI", "a taxa contratada, antes do IR, nos dois lados — a mesma conta das taxas que você contrata hoje (um " +
-    "CDB de 110% do CDI aparece como 110%). É a média de cada lado, ponderada pelo valor de cada título e traduzida " +
-    "para % do CDI, para pôr prefixado e pós-fixado na mesma régua: o pós-fixado fica com o próprio percentual; o " +
-    "prefixado vira quanto a taxa dele equivale ao CDI na vida do título — o CDI que valeu no passado e a curva das " +
-    "Premissas no futuro (ex.: 12% a.a. num período de CDI perto de 14,5% dá cerca de 84% do CDI). O IR só entra no " +
-    "peso: cada vencimento pesa pelo que caiu na conta, o que mexe na média em centésimos de ponto."],
-  ["Diferença", "% do CDI das aplicações − % do CDI dos vencimentos, em pontos. Positiva (verde) = reaplicou a uma taxa " +
-    "melhor do que a do dinheiro que venceu; negativa = pior; “·” = faltou um dos lados naquele mês. A linha Período faz " +
-    "a mesma conta com o período inteiro."],
+    "último juro; os juros dos meses do meio estão no Calendário)."],
+  ["Aplicações", "o valor aplicado nos títulos comprados no mês, pela data da compra."],
+  ["% ao ano", "quanto cada título rende por ano, já sem o IR, da compra ao vencimento. É a média de cada lado, ponderada " +
+    "pelo valor. No prefixado vem da taxa do papel; no pós-fixado, do CDI que valeu até aqui e da curva das Premissas " +
+    "daqui em diante. O IR é o do prazo de cada título; LCI e LCA não pagam, e por isso entram com a taxa cheia (ex.: um " +
+    "prefixado de 15% a.a. por dois anos e meio rende 12,9% a.a. sem o IR)."],
+  ["Diferença", "% ao ano das aplicações − % ao ano dos vencimentos, em pontos. Positiva (verde) = o dinheiro foi para uma " +
+    "taxa melhor do que a do que venceu; negativa = pior; “·” = faltou um dos lados naquele mês. Junta duas coisas: a taxa " +
+    "que você conseguiu e o quanto o CDI mudou de uma época para a outra."],
+  ["% do CDI", "fica no detalhe do mês (▸) e nas listas de títulos: a taxa contratada, antes do IR (um CDB de 110% do CDI " +
+    "aparece como 110%; o prefixado entra traduzido). Serve para comparar ofertas do mesmo dia; entre épocas diferentes " +
+    "engana, porque o próprio CDI muda."],
   ["Meses diferentes", "para saber se as compras de um mês saíram melhores que as de outro (ex.: outubro × novembro), " +
-    "compare o % do CDI da coluna Aplicações de cada mês — a Diferença só compara o que venceu com o que foi aplicado no " +
-    "mesmo mês. O mês em curso ainda está aberto (só as compras até hoje); tocar no mês mostra a taxa de cada título."],
+    "compare o % ao ano da coluna Aplicações de cada mês — a Diferença só compara o que venceu com o que foi aplicado no " +
+    "mesmo mês. O mês em curso ainda está aberto (só as compras até hoje)."],
   ["Cuidados", "compara taxas, não valores (dá para aplicar menos do que venceu e ainda assim melhorar a taxa); o dinheiro " +
-    "que vence num mês pode ser reaplicado no outro — a linha Período e a tabela Comparação dão o quadro todo; na " +
-    "Comparação cada tipo aparece pela taxa do papel (pré contra pré em % a.a.); um prefixado antigo pode parecer bom " +
-    "em % do CDI só porque o CDI da época era baixo; LCI e LCA entram pela taxa contratada, sem descontar a vantagem do " +
-    "IR, e parecem piores do que são; mês “parcial” é “pelo menos isso”."],
+    "que vence num mês pode ser reaplicado no outro — a linha Período e a tabela Comparação dão o quadro todo; a taxa do " +
+    "pós-fixado que ainda não venceu muda quando muda a curva das Premissas; título curto paga mais IR e parece pior por " +
+    "ano; mês “parcial” é “pelo menos isso”."],
 ];
 const comoLerPeriodo = () => '<div class="nota fria per-ler"><b>Como ler as tabelas</b>' +
   COMO_LER_PERIODO.map(x => '<br><b>' + x[0] + ':</b> ' + esc(x[1])).join("") + '</div>';
@@ -7189,7 +7189,7 @@ function abaVencCalendario(){
 // Taxa como fracao em 0,00% (P2), para somar e filtrar no Excel.
 const ROT_NOTA = { ind: "Indexador", mes: "Mês", venc: "Vencimentos", venctx: "Taxa dos vencimentos", apl: "Aplicações",
   apltx: "Taxa das aplicações", dif: "Diferença", data: "Data", titulo: "Título", corretora: "Corretora", taxa: "Taxa",
-  equiv: "% do CDI", valor: "Valor", vence: "Vence" };
+  liq: "% ao ano sem IR", equiv: "% do CDI", valor: "Valor", vence: "Vence" };
 // "Taxa: texto · Valor: texto" (a observacao da 1a coluna vai sem rotulo)
 function notasDaLinha(tabela, linha, cols){
   if (disfarce) return "";
@@ -7199,23 +7199,24 @@ function notasDaLinha(tabela, linha, cols){
 const semCdbsPer = () => !estado.cdbs.length && !(estado.cdbsResgatados || []).length;
 const OBS_COL = { t: "Observações", largura: 50 };
 const P2dif = (a, b) => a === null || a === undefined || b === null || b === undefined ? null : P2(a - b);
+const P2ou = v => v === null || v === undefined ? null : P2(v);
 function abaPerComparacao(){
   if (semCdbsPer()) return null;
   const r = periodoAtual(), g = (lado, t) => lado.porTipo.find(x => x.tipo === t) || null;
   const cols = ["ind", "venc", "venctx", "apl", "apltx", "dif"], L = t => r.de + ":" + r.ate + ":" + t;
   const linhas = ["cdi", "pre", "cdi+"].filter(t => g(r.venceu, t) || g(r.aplicado, t)).map(t => {
     const v = g(r.venceu, t), a = g(r.aplicado, t);
-    return [T(ROT_TIPO[t]), v ? M(v.valor) : null, v ? N(v.n) : null, v ? P2(v.taxa) : null,
-            a ? M(a.valor) : null, a ? N(a.n) : null, a ? P2(a.taxa) : null, v && a ? P2(a.taxa - v.taxa) : null,
+    return [T(ROT_TIPO[t]), v ? M(v.valor) : null, v ? N(v.n) : null, P2ou(v && v.liquidaAA),
+            a ? M(a.valor) : null, a ? N(a.n) : null, P2ou(a && a.liquidaAA), P2dif(a && a.liquidaAA, v && v.liquidaAA),
             T(notasDaLinha("cmp", L(t), cols))];
   });
-  linhas.push([T("Todos (equivalente % do CDI)", true), M(r.venceu.valor, true), N(r.venceu.n), P2(r.venceu.equivCDI),
-    M(r.aplicado.valor, true), N(r.aplicado.n), P2(r.aplicado.equivCDI), P2dif(r.aplicado.equivCDI, r.venceu.equivCDI),
+  linhas.push([T("Todos", true), M(r.venceu.valor, true), N(r.venceu.n), P2ou(r.venceu.liquidaAA),
+    M(r.aplicado.valor, true), N(r.aplicado.n), P2ou(r.aplicado.liquidaAA), P2dif(r.aplicado.liquidaAA, r.venceu.liquidaAA),
     T(notasDaLinha("cmp", L("todos"), cols))]);
   return { nome: "Comparação",
     colunas: [{t:"Indexador",largura:28},{t:"Vencimentos (sem o IR)",largura:21},{t:"Nº",largura:6},
-              {t:"Taxa média (antes do IR)",largura:22},{t:"Aplicações",largura:16},{t:"Nº",largura:6},
-              {t:"Taxa média (antes do IR)",largura:22},{t:"Diferença",largura:11}, OBS_COL],
+              {t:"% ao ano (sem o IR)",largura:19},{t:"Aplicações",largura:16},{t:"Nº",largura:6},
+              {t:"% ao ano (sem o IR)",largura:19},{t:"Diferença",largura:11}, OBS_COL],
     linhas: linhas };
 }
 function abaPerMeses(){
@@ -7223,43 +7224,44 @@ function abaPerMeses(){
   const r = periodoAtual(), mesH = hojeISO().slice(0, 7), cols = ["mes", "venc", "venctx", "apl", "apltx", "dif"];
   const sit = m => m.parcial ? "parcial" : m.mes < mesH ? "fechado" : m.mes === mesH ? "em curso" : "projeção";
   const linhas = r.meses.map(m => [T(rotulo(m.mes)), T(sit(m)),
-    m.venceu.valor ? M(m.venceu.valor) : null, N(m.venceu.n), P2(m.venceu.equivCDI),
-    m.aplicado.valor ? M(m.aplicado.valor) : null, N(m.aplicado.n), P2(m.aplicado.equivCDI),
-    P2dif(m.aplicado.equivCDI, m.venceu.equivCDI), T(notasDaLinha("mes", m.mes, cols))]);
+    m.venceu.valor ? M(m.venceu.valor) : null, N(m.venceu.n), P2ou(m.venceu.liquidaAA),
+    m.aplicado.valor ? M(m.aplicado.valor) : null, N(m.aplicado.n), P2ou(m.aplicado.liquidaAA),
+    P2dif(m.aplicado.liquidaAA, m.venceu.liquidaAA), T(notasDaLinha("mes", m.mes, cols))]);
   linhas.push([T("Período", true), T(rotulo(r.de) + " a " + rotulo(r.ate)), M(r.venceu.valor, true), N(r.venceu.n),
-    P2(r.venceu.equivCDI), M(r.aplicado.valor, true), N(r.aplicado.n), P2(r.aplicado.equivCDI),
-    P2dif(r.aplicado.equivCDI, r.venceu.equivCDI), T(notasDaLinha("mes", "tot:" + r.de + ":" + r.ate, cols))]);
+    P2ou(r.venceu.liquidaAA), M(r.aplicado.valor, true), N(r.aplicado.n), P2ou(r.aplicado.liquidaAA),
+    P2dif(r.aplicado.liquidaAA, r.venceu.liquidaAA), T(notasDaLinha("mes", "tot:" + r.de + ":" + r.ate, cols))]);
   return { nome: "Mês a mês",
     colunas: [{t:"Mês",largura:10},{t:"Situação",largura:11},{t:"Vencimentos (sem o IR)",largura:21},{t:"Nº",largura:6},
-              {t:"% do CDI (antes do IR)",largura:21},{t:"Aplicações",largura:16},{t:"Nº",largura:6},
-              {t:"% do CDI (antes do IR)",largura:21},{t:"Diferença",largura:11}, OBS_COL],
+              {t:"% ao ano (sem o IR)",largura:19},{t:"Aplicações",largura:16},{t:"Nº",largura:6},
+              {t:"% ao ano (sem o IR)",largura:19},{t:"Diferença",largura:11}, OBS_COL],
     linhas: linhas };
 }
 function abaPerVencimentos(){
   if (semCdbsPer()) return null;
-  const r = periodoAtual(), cols = ["data", "titulo", "corretora", "taxa", "equiv", "valor"];
+  const r = periodoAtual(), cols = ["data", "titulo", "corretora", "taxa", "liq", "equiv", "valor"];
   return { nome: "Vencimentos",
     colunas: [{t:"Vencimento",largura:12},{t:"Cai na conta em",largura:14},{t:"Corretora",largura:12},{t:"Tipo",largura:7},
               {t:"Título",largura:44},{t:"Emissor",largura:28},{t:"Taxa (como no papel)",largura:20},{t:"Taxa",largura:10},
-              {t:"% do CDI",largura:10},{t:"Bruto",largura:15},{t:"IR",largura:13},{t:"Líquido",largura:15},
+              {t:"% ao ano (sem o IR)",largura:19},{t:"% do CDI",largura:10},{t:"Bruto",largura:15},{t:"IR",largura:13},{t:"Líquido",largura:15},
               {t:"Aplicado em",largura:12},{t:"Valor aplicado",largura:15},{t:"Origem",largura:10}, OBS_COL],
     linhas: r.titulos.venceu.map(l => { const c = l.cdb;
       return [T(VENC.dataBR(c.vencimento)), T(diaBR(VENC.proxUtil(l.dia))), T(c.instituicao || ""),
-              T(c.tipo || tipoDoNome(c.nome)), T(c.nome), T(c.emissor || ""), T(descTaxa(c)), P2(+c.taxa), P2(l.equivCDI),
+              T(c.tipo || tipoDoNome(c.nome)), T(c.nome), T(c.emissor || ""), T(descTaxa(c)), P2(+c.taxa),
+              P2ou(l.liquidaAA), P2ou(l.equivCDI),
               M(l.bruto), M(l.ir), M(l.valor, true), T(c.data_aplicacao ? VENC.dataBR(c.data_aplicacao) : ""),
               +c.valor_aplicado > 0 ? M(+c.valor_aplicado) : null, T(l.guardado ? "guardado" : "posição"),
               T(notasDaLinha("venc", VENC.linhaNota(c), cols))]; }) };
 }
 function abaPerAplicacoes(){
   if (semCdbsPer()) return null;
-  const r = periodoAtual(), hoje = hojeISO(), cols = ["data", "titulo", "corretora", "taxa", "equiv", "valor", "vence"];
+  const r = periodoAtual(), hoje = hojeISO(), cols = ["data", "titulo", "corretora", "taxa", "liq", "equiv", "valor", "vence"];
   return { nome: "Aplicações",
     colunas: [{t:"Aplicação",largura:12},{t:"Corretora",largura:12},{t:"Tipo",largura:7},{t:"Título",largura:44},
-              {t:"Emissor",largura:28},{t:"Taxa (como no papel)",largura:20},{t:"Taxa",largura:10},{t:"% do CDI",largura:10},
-              {t:"Valor aplicado",largura:15},{t:"Vencimento",largura:12},{t:"Situação",largura:13}, OBS_COL],
+              {t:"Emissor",largura:28},{t:"Taxa (como no papel)",largura:20},{t:"Taxa",largura:10},
+              {t:"% ao ano (sem o IR)",largura:19},{t:"% do CDI",largura:10},{t:"Valor aplicado",largura:15},{t:"Vencimento",largura:12},{t:"Situação",largura:13}, OBS_COL],
     linhas: r.titulos.aplicado.map(l => { const c = l.cdb;
       return [T(VENC.dataBR(c.data_aplicacao)), T(c.instituicao || ""), T(c.tipo || tipoDoNome(c.nome)), T(c.nome),
-              T(c.emissor || ""), T(descTaxa(c)), P2(+c.taxa), P2(l.equivCDI), M(l.valor, true), T(VENC.dataBR(c.vencimento)),
+              T(c.emissor || ""), T(descTaxa(c)), P2(+c.taxa), P2ou(l.liquidaAA), P2ou(l.equivCDI), M(l.valor, true), T(VENC.dataBR(c.vencimento)),
               T(l.guardado || c.vencimento <= hoje ? "já venceu" : "na carteira"),
               T(notasDaLinha("apl", VENC.linhaNota(c), cols))]; }) };
 }

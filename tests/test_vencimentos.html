@@ -1036,10 +1036,7 @@ function fim(){
   perto(P26.venceu.valor, P26.titulos.venceu.reduce((s, t) => s + t.valor, 0), "total dos vencimentos = soma das linhas", 1e-9);
   perto(P26.aplicado.valor, 950 + 2950 + 1000, "total aplicado = soma do valor aplicado", 1e-9);
   igual(P26.aplicado.porTipo.map(g => [g.tipo, g.n, g.valor]), [["cdi", 2, 3950], ["pre", 1, 950]], "aplicacoes por indexador, na ordem cdi, pre");
-  perto(P26.aplicado.porTipo[0].taxa, (2950 * 1.1 + 1000 * 1.0) / 3950, "% do CDI medio das aplicacoes, ponderado pelo aplicado", 1e-12);
   const vG = lin("venceu", "CDB GAMA").valor, vE = lin("venceu", "CDB EPS").valor, vA = lin("venceu", "LCI ALFA").valor;
-  perto(P26.venceu.porTipo.find(g => g.tipo === "pre").taxa, (vG * 0.12 + vE * 0.11 + vA * 0.10) / (vG + vE + vA),
-        "prefixado medio dos vencimentos, ponderado pelo que caiu na conta", 1e-12);
   perto(lin("aplicado", "CDB BETA").equivCDI, 1.1, "CDI puro: o equivalente e o proprio percentual", 1e-9);
   perto(lin("aplicado", "LCI ALFA").equivCDI, pctPre(0.10), "prefixado traduzido para % do CDI", 1e-9);
   perto(P26.aplicado.equivCDI, (2950 * 1.1 + 1000 * 1.0 + 950 * pctPre(0.10)) / 4900, "equivalente do lado: media ponderada", 1e-9);
@@ -1057,6 +1054,35 @@ function fim(){
         [0, 0, null, 0, 3, false], "periodo vazio: zeros e nulos, sem divisao por zero");
   const Pnc = PER([pv2], [], ctxP({ degraus: null }), { de:"2026-01", ate:"2027-12" });
   igual([Pnc.aplicado.equivCDI, Pnc.aplicado.semEquiv], [null, 1], "sem a curva do CDI: equivalente nulo, contado em semEquiv");
+  // % ao ano ja sem o IR, da compra ao vencimento: a regua do periodo (o % do CDI fica no detalhe)
+  const liqDe = (f, n, al) => Math.pow(1 + (f - 1) * (1 - al), 252 / n) - 1;
+  const nG = du("2025-08-15", "2026-08-17"), nD = du("2026-03-16", "2026-09-15"), nE = du("2026-07-01", "2026-10-13"), nB = du("2026-10-20", "2027-10-20");
+  const aG = liqDe(Math.pow(1.12, nG / 252), nG, 0.175), aD = liqDe(Math.pow(1 + diario, nD), nD, 0.20),
+        aE = liqDe(Math.pow(1.11, nE / 252), nE, 0.15), aB = liqDe(Math.pow(1 + 1.1 * diario, nB), nB, 0.175);
+  perto(lin("venceu", "CDB GAMA").liquidaAA, aG, "prefixado de 12% com 367 dias (IR 17,5%): % ao ano ja sem o IR", 1e-9);
+  perto(lin("venceu", "LCI ALFA").liquidaAA, 0.10, "LCI: isenta, a propria taxa", 1e-9);
+  perto(lin("venceu", "CDB DELTA").liquidaAA, aD, "pos-fixado pelo CDI que valeu, 183 dias (IR 20%)", 1e-9);
+  perto(lin("venceu", "CDB EPS").liquidaAA, aE, "sem a data da compra: da posicao em diante, com o IR das Premissas", 1e-9);
+  perto(lin("aplicado", "CDB BETA").liquidaAA, aB, "110% do CDI por um ano (IR 17,5%)", 1e-9);
+  perto(P26.aplicado.liquidaAA, (2950 * aB + 1000 * aD + 950 * 0.10) / 4900, "media do lado, ponderada pelo valor", 1e-9);
+  perto(P26.venceu.liquidaAA, (vG * aG + lin("venceu", "CDB DELTA").valor * aD + vE * aE + vA * 0.10) / P26.venceu.valor, "... e dos vencimentos", 1e-9);
+  perto(P26.aplicado.porTipo[0].liquidaAA, (2950 * aB + 1000 * aD) / 3950, "por indexador: so os dele", 1e-9);
+  perto(P26.venceu.porTipo.find(g => g.tipo === "pre").liquidaAA, (vG * aG + vE * aE + vA * 0.10) / (vG + vE + vA),
+        "... e nos vencimentos, ponderado pelo que caiu na conta", 1e-9);
+  perto(pm("2026-10").venceu.liquidaAA, aE, "no mes: so os titulos do mes", 1e-9);
+  igual([pm("2026-11").venceu.liquidaAA, P0.venceu.liquidaAA, P0.aplicado.liquidaAA, Pnc.aplicado.liquidaAA, Pnc.aplicado.porTipo[0].liquidaAA],
+        [null, null, null, null, null], "mes vazio, periodo vazio e pos-fixado sem a curva do CDI: sem taxa");
+  perto(PER([pv1], [], ctxP({ degraus: null }), { de:"2026-01", ate:"2026-12" }).aplicado.liquidaAA, 0.10, "prefixado nao precisa da curva do CDI", 1e-9);
+  // vence no sabado, cai na segunda: 180 dias viram 182 e o IR e o da faixa de baixo, como no valor que cai na conta
+  const psab = { nome:"CDB SAB", indexador:"pre", taxa:0.12, vencimento:"2026-08-15", saldo_liquido:0, data_posicao:"2026-08-15",
+                 data_aplicacao:"2026-02-16", valor_aplicado:1000, resgate:"2026-08-15", origem:"pluggy" };
+  const nS = du("2026-02-16", "2026-08-15"), lS = PER([], [psab], ctxP(), { de:"2026-08", ate:"2026-08" }).titulos.venceu[0];
+  perto(lS.liquidaAA, liqDe(Math.pow(1.12, nS / 252), nS, 0.20), "o IR conta ate o dia em que o dinheiro cai", 1e-9);
+  perto(Math.pow(lS.valor / 1000, 252 / nS) - 1, lS.liquidaAA, "... e a taxa leva do aplicado ao que caiu na conta", 1e-9);
+  const pz = t => ({ nome:"CDB Z" + t, indexador:"pre", taxa:t, vencimento:"2028-12-15", saldo_liquido:0, valor_bruto:0, data_posicao:"2026-11-20",
+                     data_aplicacao:"2026-12-15", valor_aplicado:null });
+  const Pz = PER([pz(0.10), pz(0.14)], [], ctxP(), { de:"2028-12", ate:"2028-12" }).venceu;
+  ok(Pz.valor === 0 && Pz.porTipo[0].liquidaAA > 0.08 && Pz.porTipo[0].liquidaAA < 0.14, "grupo de valor zero: media simples, nunca nula (" + Pz.porTipo[0].liquidaAA + ")");
   const pjm = { nome:"CDB JM", indexador:"pre", taxa:0.12, vencimento:"2027-03-10", saldo_liquido:1000, data_posicao:"2026-11-20",
                 juros_mensais:true, data_aplicacao:"2026-03-10", valor_aplicado:1000 };
   const evj = V.projetar(pjm, ctxP()).eventos;
@@ -1120,11 +1146,11 @@ function fim(){
   const evObs = V.projetar(gObs, ctxP()).eventos;
   perto(PER([], [gObs], ctxP(), { de:"2026-10", ate:"2026-10" }).titulos.venceu[0].valor, evObs[evObs.length - 1].liquido,
         "guardado com saldo observado projeta do saldo da ultima posicao", 1e-6);
-  // grupo de valor zero: a taxa e a media simples da contratada, nunca nula
+  // sem a compra e com a posicao no dia do vencimento nao ha prazo: conta o titulo, sem taxa
   const gZero = { nome:"CDB ZERO", indexador:"pre", taxa:0.11, vencimento:"2026-07-15", saldo_liquido:0, data_posicao:"2026-07-15",
                   resgate:"2026-07-15" };
-  igual(PER([], [gZero], ctxP(), { de:"2026-07", ate:"2026-07" }).venceu.porTipo.map(g => [g.tipo, g.n, g.taxa === null ? null : +g.taxa.toFixed(6)]),
-        [["pre", 1, 0.11]], "grupo de valor zero: taxa contratada pela media simples (nunca nula)");
+  igual(PER([], [gZero], ctxP(), { de:"2026-07", ate:"2026-07" }).venceu.porTipo.map(g => [g.tipo, g.n, g.liquidaAA]),
+        [["pre", 1, null]], "sem prazo conhecido: o titulo aparece, a taxa nao");
   // corretora que respondeu so com vencidos tambem respondeu: nao mantem os vivos antigos dela
   const antigosOF = [{ instituicao:"XP", origem:"pluggy", externo_id:"x1" }, { instituicao:"BTG", origem:"pluggy", externo_id:"b1" },
                      { instituicao:"BTG", origem:"pluggy", externo_id:"b2" }, { origem:"planilha", nome:"P" }];
