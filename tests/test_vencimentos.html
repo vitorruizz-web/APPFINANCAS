@@ -118,6 +118,8 @@ function fim(){
         "Focus: R6 ja passou; R7 vale no dia util seguinte ao fim da serie da meta (05/11); anuais depois da ultima reuniao");
   igual(ver(V.curvaCDI(TXH, "manual", HOJE, 12)), [[null, 13.9], ["2026-09-17", 13.65], ["2026-09-18", 11.9]],
         "manual: o passado continua o que valeu; a Selic digitada so a partir do dia seguinte ao ultimo CDI");
+  igual([null, undefined, 0, ""].map(s => ver(V.curvaCDI(TXH, "manual", HOJE, s))), [ver(cF), ver(cF), ver(cF), ver(cF)],
+        "manual sem Selic digitada: vale o Focus (e nao o CDI de hoje para sempre)");
   igual(ver(V.curvaCDI({ selic: 13.75, cdi: 13.65 }, "hoje", HOJE)), [[null, 13.65]], "sem historico: CDI atual constante");
   igual(ver(V.curvaCDI({ selic: 12 }, "hoje", HOJE)), [[null, 11.9]], "so a Selic: CDI = Selic − 0,10");
   igual(ver(V.curvaCDI({ selic: 13.75, cdi: 13.65, focus: FOCUS }, "focus", HOJE)),

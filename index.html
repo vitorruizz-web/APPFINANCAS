@@ -1383,7 +1383,8 @@ window.VENC = (function () {
   //           meta: [{dia, selic}]      Selic meta (SGS 432), preenchida ate o dia da proxima reuniao
   //           selic, cdi                atuais, % a.a. (quando nao ha serie)
   //           focus: { reunioes: [{r: "R7/2026", v}], anuais: [{ano, v}] } }
-  // modo: "focus" | "hoje" | "manual" (com selicManual).
+  // modo: "focus" | "hoje" | "manual" (com selicManual; enquanto ela nao e digitada, vale o Focus --
+  // antes ficava o CDI de hoje ate o fim, calado).
   // -> degraus [{desde: dia, cdi: fracao}] em ordem, o primeiro valendo desde
   //    sempre; null quando nao ha taxa nenhuma. Tres camadas:
   //    1) o que JA VALEU: o CDI publicado, dia util a dia util;
@@ -1422,7 +1423,7 @@ window.VENC = (function () {
     if (!hist.length) degraus.push({ desde: -Infinity, cdi: (cdiAtual !== null ? cdiAtual : selicAtual + spread) / 100 });
     for (const m of meta) if (m.d > L) empurra(m.d, m.v + spread);    // 2) o que ja foi decidido
     const fimMeta = meta.length ? meta[meta.length - 1].d : null;
-    if (modo !== "focus" || !taxas.focus) return degraus;
+    if ((modo !== "focus" && modo !== "manual") || !taxas.focus) return degraus;
     // 3) Focus: a PROXIMA reuniao vale no dia util seguinte ao fim da serie da
     //    meta (data exata); as outras, pela tabela. Reuniao que ja aconteceu fica
     //    de fora: a meta de hoje ja a reflete.
@@ -6074,11 +6075,13 @@ function premissasVenc(){
   const anoH = +hojeISO().slice(0, 4);
   const exp = tx && tx.focus && tx.focus.anuais
     ? tx.focus.anuais.filter(x => x.ano >= anoH).sort((a, b) => a.ano - b.ano).slice(0, 3) : [];
+  const focus = exp.length ? "o Focus: " + exp.map(x => pctTxt(x.v) + " no fim de " + x.ano).join(" · ")
+                           : "o Focus (mediana do mercado por reunião do Copom)";
   partes.push({
-    focus: exp.length ? "depois, o Focus: " + exp.map(x => pctTxt(x.v) + " no fim de " + x.ano).join(" · ")
-                      : "depois, o Focus (mediana do mercado por reunião do Copom)",
+    focus: "depois, " + focus,
     hoje: "depois, a Selic de hoje até o fim",
-    manual: p.selicManual ? "depois, " + pctTxt(p.selicManual) + " (digitada) até o fim" : "digite a Selic para o cálculo",
+    manual: p.selicManual ? "depois, " + pctTxt(p.selicManual) + " (digitada) até o fim"
+                          : "enquanto você não digita a Selic, vale " + focus,
   }[p.curva]);
   const fonte = tx && tx.buscado ? "Banco Central · buscado " + horaCurta(tx.buscado)
                                  : "nenhuma taxa do Banco Central neste aparelho ainda";
