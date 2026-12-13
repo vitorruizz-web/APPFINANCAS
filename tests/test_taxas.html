@@ -28,7 +28,8 @@ function fim(){
   const REAL = window.VENC, d = REAL.dn, HOJE = "2026-12-11", H = d(HOJE);
   // a base que vem no app, aqui com CDI inventado: de 02/01/2024 a 10/07/2026
   const V = Object.assign({}, REAL, { CDI_BASE: { de: "2024-01-02", ate: "2026-07-10",
-    pontos: [["2024-01-02", 12.4], ["2025-03-20", 14.2], ["2025-08-07", 14.8], ["2026-03-19", 14.1]] } });
+    pontos: [["2024-01-02", 12.4], ["2025-03-20", 14.2], ["2025-08-07", 14.8], ["2026-03-19", 14.1]] },
+    IPCA_BASE: [["2026-08", 0.2], ["2026-09", 0.41]] });                                // idem o IPCA
   const cdiReal = x => x < d("2025-03-20") ? 12.4 : x < d("2025-08-07") ? 14.2 : x < d("2026-03-19") ? 14.8 : x < d("2026-08-06") ? 14.1 : 13.8;
   const br = x => V.dataBR(V.iso(x)), isoBR = s => d(s.slice(6) + "-" + s.slice(3, 5) + "-" + s.slice(0, 2));
 
@@ -80,6 +81,8 @@ function fim(){
   let a = montar(null);
   igual([a.cdiDesde(), a.ver().cobCDI[1], a.ver().cdi, a.ver().buscado], ["2024-01-02", "2026-07-10", 14.1, null],
         "aparelho novo: o CDI passado ja vem no app, e as taxas do dia ainda estao por buscar");
+  const ipcaDoApp = [{ mes: "2026-08", v: 0.2 }, { mes: "2026-09", v: 0.41 }];
+  igual(a.ver().ipca, ipcaDoApp, "... e o IPCA dos meses ja publicados tambem");
   await a.buscarTaxas(false);
   igual(a.pedidos.map(p => [p[0], p[1]]), [[4389, d("2026-06-30") - H], [432, -120], [433, -400]],
         "a fila: CDI do fim da base ate hoje, Selic e IPCA");
@@ -150,6 +153,14 @@ function fim(){
   igual([a.ver().cobCDI[1], a.ver().buscado], ["2026-07-10", null], "resposta pela metade nao conta como coberta");
 
   // ------------------------------------------------------------ Banco Central fora do ar
+  a = montar(null, n => true);
+  await a.buscarTaxas(false);
+  igual(a.ver().ipca, ipcaDoApp, "primeira abertura com o BC fora do ar: a inflacao e a que vem no app");
+  a = montar({ historico: [{ dia: "2026-12-01", cdi: 13.8 }], cobCDI: ["2024-01-02", "2026-12-10"], cdi: 13.8, cdiData: "2026-12-10", buscado: null });
+  igual(a.ver().ipca, ipcaDoApp, "taxas guardadas sem IPCA: idem");
+  a = montar({ historico: [{ dia: "2026-12-01", cdi: 13.8 }], cobCDI: ["2024-01-02", "2026-12-10"], cdi: 13.8, cdiData: "2026-12-10", buscado: null,
+    ipca: [{ mes: "2026-09", v: 0.41 }, { mes: "2026-10", v: 0.1 }] });
+  igual(a.ver().ipca.length === 2 && a.ver().ipca[1].mes, "2026-10", "com IPCA guardado, vale o guardado");
   const bom = montar(null); await bom.buscarTaxas(false);
   const antes = Object.assign({}, bom.ver(), { buscado: "2026-12-01T10:00:00.000Z" });
   a = montar(antes, n => true, { semFocus: true });

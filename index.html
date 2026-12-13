@@ -1427,7 +1427,10 @@ window.VENC = (function () {
     ["2024-02-01", 11.15], ["2024-03-21", 10.65], ["2024-05-09", 10.4], ["2024-09-19", 10.65], ["2024-11-07", 11.15],
     ["2024-12-12", 12.15], ["2025-01-30", 13.15], ["2025-03-20", 14.15], ["2025-05-08", 14.65], ["2025-06-20", 14.9],
     ["2026-03-19", 14.65], ["2026-04-30", 14.4], ["2026-06-18", 14.15], ["2026-08-06", 13.9], ["2026-09-17", 13.65]] };
-  // O resto vem em pedacos de ate um ano, um de cada vez, e so o trecho CONTINUO conta como
+  // O IPCA de cada mes vem pelo mesmo motivo (SGS 433, conferido em 13/12/2026): sem ele, o BC fora
+  // do ar deixava o Rendimento do patrimonio sem a inflacao. Os meses novos o BC manda.
+  const IPCA_BASE = [["2026-06", 0.16], ["2026-07", 0.07], ["2026-08", -0.32], ["2026-09", 0.82], ["2026-10", 0.14], ["2026-11", 0.36]];
+  // O resto do CDI vem em pedacos de ate um ano, um de cada vez, e so o trecho CONTINUO conta como
   // coberto: cob = [de, ate] em numero de dia.
   //   ponta:   do fim do trecho (menos 10 dias, o que o BC publica depois) ate hoje, em ordem;
   //   passado: do comeco do trecho para tras, do mais novo ao mais velho.
@@ -2675,7 +2678,7 @@ window.VENC = (function () {
            mantidosSemResposta,
            diaBrasilia, taxaPluggy, diasDoSaldo, dePluggy, lerPluggy, rendimentoMensal, taxaMedia, problemasConexao,
            FGC, CONGLOMERADOS, chaveEmissor, raizEmissor, nomeEmissor, cobertoFGC, grupoEmissor, porInstituicao,
-           dataReuniao, CDI_BASE, pedacosTaxa, juntarTaxa, mudancas, curvaCDI, cdiEm, fator, projetar, datasCupom, agenda,
+           dataReuniao, CDI_BASE, IPCA_BASE, pedacosTaxa, juntarTaxa, mudancas, curvaCDI, cdiEm, fator, projetar, datasCupom, agenda,
            norm, numBR, parseData, parseTaxa, emissor, mapearColunas, ler, lerAbas };
 })();
 /*</vencimentos>*/
@@ -4168,13 +4171,13 @@ function folhaRendPat(){
   const s = rendPat();
   if (!s) return;
   const m = s.mes, antes = somaMes(m.comp, -1), linha = (k, v, d) => '<div' + (d ? ' class="destaque"' : '') + '><span>' + k + '</span><span>' + v + '</span></div>';
-  const faltam = s.hist && s.hist.faltam && s.hist.faltamAte >= s.de ? s.hist.faltam : 0;
+  const faltam = s.hist && s.hist.faltam && s.hist.faltamAte >= s.de;
   const notas = [
     "O acumulado junta os meses um sobre o outro, como juros sobre juros. A inflação é o IPCA dos mesmos meses" +
-      (s.ipcaAte && s.ipcaAte !== s.ate ? "; o de " + MESES_L[+s.ate.slice(5, 7) - 1] + " ainda não saiu, então a comparação vai até " +
+      (s.ipcaAte && s.ipcaAte !== s.ate ? "; o de " + MESES_L[+s.ate.slice(5, 7) - 1] + " ainda não chegou, então a comparação vai até " +
         MESES_L[+s.ipcaAte.slice(5, 7) - 1] : "") + ".",
-    "Rendeu um pouco mais do que isso: o que não é CDB, LCI, LCA nem FII (Tesouro, dinheiro em conta) conta no patrimônio, mas não no rendimento" +
-      (faltam ? "; e " + faltam + (faltam === 1 ? " título venceu" : " títulos venceram") + " sem a compra aparecer no Open Finance" : "") + ".",
+    "Deve ter rendido um pouco mais do que isso: o que não é CDB, LCI, LCA nem FII (Tesouro, dinheiro em conta) conta no patrimônio, mas não no rendimento" +
+      (faltam ? "; e há títulos que venceram sem a compra aparecer no Open Finance" : "") + ".",
     "Só vale de " + rotuloL(s.desde + "-01") + " em diante: antes, faltam títulos que já venceram.",
   ];
   abrirFolha('<h3>Rendimento do patrimônio</h3><div class="sub">' + rotuloL(m.comp) + '</div>' +
@@ -5680,6 +5683,7 @@ if (!taxas || !taxas.cobCDI){
   taxas = Object.assign({}, taxas, { historico: b.pontos.concat([[b.ate, u[1]]]).map(x => ({ dia: x[0], cdi: x[1] })),
     cobCDI: [b.de, b.ate], cdi: u[1], cdiData: b.ate, buscado: null });
 }
+if (!(taxas.ipca || []).length) taxas = Object.assign({}, taxas, { ipca: VENC.IPCA_BASE.map(x => ({ mes: x[0], v: x[1] })) });
 // A serie da Selic vai ate a proxima reuniao do Copom. A que acabou antes do ultimo CDI e velha
 // (o BC nao respondeu) e nao diz a Selic de hoje: com ela o CDI parecia ACIMA da Selic e a curva
 // do futuro subia meio ponto, calada (13/12/2026). Sem ela a curva usa CDI = Selic - 0,10.
