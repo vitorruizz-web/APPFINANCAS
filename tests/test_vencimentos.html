@@ -550,6 +550,11 @@ function fim(){
   perto(datas([lote(DB, 1), lote(DA, 2), { tipo: "SELL", data: "2026-09-01T00:00:00.000Z", qtd: 1, valor: 900 }], 2900).valor_aplicado, 2900,
         "com resgate no meio: idem", 1e-9);
   perto(datas([lote(DB, 1), lote(DA, 4)], 2900).valor_aplicado, 2900, "mais cotas compradas do que em carteira: idem", 1e-9);
+  // cota de R$ 1 vem com centavos, e a soma delas no computador passa do total por um fio (3210,07 + 1789,96 > 5000,03)
+  ok(3210.07 + 1789.96 > 5000.03, "(o exemplo e mesmo um em que a soma passa)");
+  perto(datas([lote(DA, 3210.07), lote(DB, 1789.96)].map(m => Object.assign(m, { valor: m.valor / 1000 })), 5300,
+        { quantity: 5000.03, amount: 5.00003 * puEm(POS) }).valor_aplicado, (3210.07 * puEm(DA) + 1789.96 * puEm(DB)) / 1000,
+        "cotas com centavos: a soma das compras vale mesmo com a sobra do arredondamento", 1e-6);
 
   // movimentacoes que NAO VIERAM (null: a Pluggy limita os pedidos por minuto)
   const nula = (extra, ant) => V.lerPluggy({ itens: [], investimentos: [Object.assign({}, INV, { id: "est", conector: "BTG", rate: 12,
@@ -563,12 +568,58 @@ function fim(){
   igual([n1.taxas.compra, n1.cdbs[0].data_aplicacao, n1.historico.estimadas], [1, D0, 0], "... mas a compra que o app ja conhecia vale");
   perto(n1.cdbs[0].taxa, 0.15, "... com a taxa refeita pelo saldo de hoje", 1e-5);
   igual(nula({}, gravada({ taxa: 0.12 })).taxas.emissao, 1, "gravada com a taxa do papel (a data dela era estimativa): estima de novo");
-  igual(nula({}, gravada({ data_aplicacao: "2025-03-10" })).taxas.emissao, 1, "gravada com a data da emissao do papel: nao vale como compra");
   igual(nula({}, gravada({ externo_id: "outro" })).taxas.emissao, 1, "compra gravada de outro titulo nao serve");
   const nj = nula({ amount: Pv * 1.004, taxes: 0.1 }, gravada({ taxa: 0.12, juros_mensais: true }));
   igual([nj.taxas.juros, nj.cdbs[0].juros_mensais, nj.cdbs[0].data_aplicacao], [1, true, D0], "o que paga juros todo mes segue pagando");
   igual(nula({ movimentos: [COMPRA("2026-05-11", Pv)] }, gravada()).cdbs[0].data_aplicacao, "2026-05-11", "se a movimentacao veio, e ela que vale");
-  igual(nula({ status: "TOTAL_WITHDRAWAL", balance: 0, dueDate: "2026-09-15T03:00:00.000Z" }, gravada()).resgatados.length, 0,
+  // O que o app ja sabia do titulo vale sempre que a janela do Open Finance nao mostra a compra INTEIRA:
+  // movimentacao que nao veio, compra que ja saiu da janela (a XP mostra ~12 meses; o BTG, ~3) ou so parte dela
+  const denovo = (extra, ant) => V.lerPluggy({ itens: [], investimentos: [Object.assign({}, INV, { id: "est", conector: "BTG", rate: 15,
+      rateType: null, quantity: 3, amount: hojeR, amountOriginal: 3 * puEm(DB), taxes: 0.225 * (hojeR - custoR), movimentos: null,
+      date: POS + "T03:00:00.000Z" }, extra || {})] }, { hoje: d("2026-09-19"), cdi: { degraus: degC, desde: "2025-10-06" }, anteriores: ant });
+  const emDois = datas([lote(DB, 1), lote(DA, 2)], 3 * puEm(DB)), resumoC = c => [+c.valor_aplicado.toFixed(6), c.data_aplicacao, c.taxa];
+  igual(resumoC(denovo({}, [emDois]).cdbs[0]), resumoC(emDois), "comprado em dois dias, e depois a movimentacao nao vem: custo e data seguem os certos");
+  igual(resumoC(denovo({ movimentos: [lote(DB, 1)] }, [emDois]).cdbs[0]), resumoC(emDois), "... idem quando so a compra mais nova segue na janela");
+  igual(resumoC(denovo({ movimentos: [] }, [emDois]).cdbs[0]), resumoC(emDois), "... e quando nenhuma segue");
+  const c118 = { itens: [], investimentos: [Object.assign({}, INVC, { id: "est", conector: "XP" })] }, opC = { hoje: d("2026-09-19"), cdi: { degraus: degC, desde: "2025-10-06" } };
+  const antes118 = V.lerPluggy(c118, opC).cdbs[0];
+  c118.investimentos[0] = Object.assign({}, c118.investimentos[0], { movimentos: [] });
+  const velho118 = V.lerPluggy(c118, Object.assign({ anteriores: [antes118] }, opC));
+  igual([velho118.cdbs[0].taxa, velho118.cdbs[0].data_aplicacao, velho118.taxas.compra, velho118.historico.estimadas], [1.18, "2026-01-05", 1, 0],
+        "compra que saiu da janela: continua 118% do CDI desde a data dela, e nao os 110% do papel");
+  // pagou juros no meio: a compra e conhecida, a taxa fica a do papel -- e a data gravada nao e estimativa
+  const compraJ = Object.assign({}, INV, { id: "est", conector: "BTG", rate: 15, rateType: null, quantity: 1, amount: 1009, amountOriginal: 1000,
+    date: POS + "T03:00:00.000Z", movimentos: [COMPRA("2026-06-15", 1000), { tipo: "INTEREST", data: "2026-08-17T00:00:00.000Z", valor: 24 }] });
+  const antesJ = V.lerPluggy({ itens: [], investimentos: [compraJ] }, opC);
+  const depoisJ = V.lerPluggy({ itens: [], investimentos: [Object.assign({}, compraJ, { movimentos: null })] }, Object.assign({ anteriores: antesJ.cdbs }, opC));
+  igual([antesJ.cdbs[0].data_aplicacao, depoisJ.cdbs[0].data_aplicacao], ["2026-06-15", "2026-06-15"],
+        "titulo que pagou juros e ficou sem movimentacao: a data da compra segue a que o app ja conhecia");
+  // CDI parado no tempo (o BC nao respondeu neste aparelho): a conta sairia torta, e calada
+  const ateCDI = (ate, ant, extra) => V.lerPluggy({ itens: [], investimentos: [Object.assign({}, INVC, { id: "est", conector: "XP" }, extra || {})] },
+    { hoje: d("2026-09-19"), cdi: { degraus: degC, desde: "2025-10-06", ate }, anteriores: ant || [] });
+  const taxaData = r => [r.cdbs[0].taxa, r.cdbs[0].data_aplicacao, r.taxas.compra, r.taxas.aguardando];
+  igual(["2026-09-17", "2026-09-11", "2026-09-10", "2026-03-02"].map(x => taxaData(ateCDI(x)).slice(0, 3)),
+        [[1.18, "2026-01-05", 1], [1.18, "2026-01-05", 1], [1.1, "2026-01-05", 0], [1.1, "2026-01-05", 0]],
+        "o CDI tem de chegar ate perto de hoje (faltando mais de 5 dias uteis, fica a taxa do papel, esperando)");
+  igual(taxaData(ateCDI("2026-03-02", [antes118])), [1.18, "2026-01-05", 1, 0], "... e se a taxa dessa compra ja estava gravada, e ela que vale");
+  igual(taxaData(ateCDI("2026-03-02", [antes118], { movimentos: null })), [1.18, "2026-01-05", 1, 0], "... mesmo sem a movimentacao");
+  igual(taxaData(ateCDI("2026-03-02", [Object.assign({}, antes118, { data_aplicacao: "2026-02-02" })])).slice(0, 2), [1.1, "2026-01-05"], "gravada de outra compra nao serve");
+  igual(ateCDI("2026-03-02", [Object.assign({}, antes118, { taxa: 1.1, juros_mensais: true })]).cdbs[0].juros_mensais, true, "... e quem paga juros todo mes segue pagando");
+  igual(taxaData(ateCDI("2026-09-17", [antes118], { amount: brutoCdi / 2, amountOriginal: 500, movimentos: [COMPRA("2026-01-05", 1000),
+          { tipo: "SELL", data: "2026-09-16T00:00:00.000Z", qtd: 0.5, valor: 540 }] })).slice(0, 2), [1.18, "2026-01-05"],
+        "resgatou parte: o saldo ja nao diz a taxa, mas a da compra nao muda");
+  // a compra gravada so serve se o saldo de hoje e o de antes mais o rendimento
+  const menor = f => Object.assign({}, emDois, { valor_aplicado: 2 * puEm(DA), valor_bruto: hojeR * f, data_posicao: "2026-09-14" });
+  perto(denovo({}, [menor(2 / 3)]).cdbs[0].valor_aplicado, 3 * puEm(DB), "comprou mais depois da ultima leitura: vale o valor da corretora", 1e-9);
+  perto(denovo({}, [menor(1.5)]).cdbs[0].valor_aplicado, 3 * puEm(DB), "resgatou parte: idem", 1e-9);
+  igual([nula({ amount: 2 * Bv, amountOriginal: 2.1 * Pv }, gravada({ valor_bruto: Bv, data_posicao: "2026-09-17" })).taxas.emissao,
+         nula({}, gravada({ valor_bruto: Bv / Math.pow(1.15, 1 / 252), data_posicao: "2026-09-17" })).taxas.compra], [1, 1],
+        "... tambem na compra de um dia so (e, com o saldo que cresceu so pela taxa, a gravada vale)");
+  igual(V.lerPluggy({ itens: [], investimentos: [Object.assign({}, INV, { id: "est", conector: "BTG", rate: 15, rateType: null, amount: Bv, amountOriginal: Pv,
+          movimentos: [], taxes: 0.225 * gan, date: POS + "T03:00:00.000Z" })] }, Object.assign({ anteriores: [Object.assign({}, e1.cdbs[0])] }, opC)).cdbs[0].data_aplicacao,
+        D0, "a estimativa que hoje nao fecha (virada da faixa do IR): fica a data ja gravada, em vez de sumir");
+  const nv = nula({ status: "TOTAL_WITHDRAWAL", balance: 0, dueDate: "2026-09-15T03:00:00.000Z" }, gravada());
+  igual(nv.resgatados.map(c => [c.taxa, c.data_aplicacao, c.valor_aplicado, c.resgate]), [[0.1503, D0, Pv, "2026-09-15"]],
         "titulo que ja venceu sem movimentacao: quem guarda e a linha gravada, inteira (nao se refaz com a taxa do papel)");
 
   // ------------------------------------------ o dia real do saldo, pelo IOF
@@ -590,6 +641,10 @@ function fim(){
           "a data certa vale para todos os titulos daquela corretora; a outra fica como veio");
     ok(l2.cdbs.every(c => Math.abs(c.taxa - 1.2) < 1e-4), "... e a taxa da compra sai a que foi contratada (120%), sem um dia a mais na conta");
     perto(ler2([antigo]).cdbs[0].taxa < 1.2 ? 1 : 0, 1, "sem nenhuma compra recente nao ha prova: a data fica como veio");
+    const semMov = [rec("a", "2026-09-14", SEX), antigo].map(i => Object.assign({}, i, { movimentos: null }));
+    igual(V.lerPluggy({ itens: [], investimentos: semMov }, { hoje: d(SAB), cdi: { degraus: degC, desde: "2025-10-06" }, anteriores: l2.cdbs.map(c =>
+            Object.assign({}, c, c.externo_id === "a" ? { data_aplicacao: "2026-09-14" } : {})) }).cdbs.map(c => c.data_posicao + " " + c.taxa.toFixed(3)),
+          [SEX + " 1.200", SEX + " 1.200"], "sem as movimentacoes, a prova sai da compra que o app ja conhecia");
     igual(ler2([rec("a", "2026-09-17", SAB, { taxes2: undefined })]).cdbs[0].data_posicao, SAB, "sem IOF informado: idem");
     igual(ler2([rec("a", "2026-09-10", SAB)]).cdbs[0].data_posicao, SAB, "IOF de 9 dias, contados ate a data que veio: a corretora esta certa");
     igual(DS([rec("a", "2026-09-16", SEX, { movimentos: [COMPRA("2026-09-16", 2500), COMPRA("2026-09-10", 2500)] }),
@@ -618,6 +673,37 @@ function fim(){
   perto(rg.valor_bruto, F2, "... e o resgate", 1e-6);
   igual([lr.historico.faltam, lr.historico.faltamAte, lr.historico.completoDesde], [1, "2026-07-10", "2026-08"],
         "venceu sem a compra na janela: o passado so fica completo a partir do mes seguinte");
+  // O que o app gravou com o titulo vivo vale mais do que o que o Open Finance mostra depois de vencido
+  const aoVencer = (inv, ant, hoje) => V.lerPluggy({ itens: [], investimentos: comCompra.concat([inv]) }, { hoje: d(hoje || "2026-09-19"), anteriores: ant ? [ant] : [] });
+  const vivo = extra => Object.assign({ externo_id: "resg", origem: "pluggy", instituicao: "XP", nome: "CDB X", emissor: "X", tipo: "CDB", indexador: "pre", taxa: 0.14, spread: null,
+    vencimento: T2, saldo_liquido: 3200, valor_bruto: 3250, valor_aplicado: 3 * P2, data_aplicacao: "2025-10-20", data_posicao: "2026-08-14", juros_mensais: false }, extra || {});
+  const umaCota = venc("resg", [{ tipo:"BUY", data: D1 + "T00:00:00.000Z", qtd: 1, pu: P2, valor: P2 }]);
+  const guardou = r => r.resgatados.map(c => [c.valor_aplicado, c.data_aplicacao, c.taxa, c.vencimento, c.resgate, c.data_posicao, c.saldo_liquido]);
+  const parteA = aoVencer(umaCota, vivo());
+  igual([guardou(parteA), parteA.historico.faltam], [[[3 * P2, "2025-10-20", 0.14, T2, T2, T2, 0]], 0],
+        "so parte da compra na janela: guarda a compra inteira que o app conhecia, e nao 1 das 3 cotas");
+  igual(guardou(aoVencer(umaCota, parteA.resgatados[0])), guardou(parteA), "... e nas sincronizacoes seguintes tambem (agora pela linha ja guardada)");
+  const cdiV = Object.assign({}, umaCota, { rate: 110, rateType: "CDI" }), vivoC = { indexador: "cdi", taxa: 1.18, valor_aplicado: P2, data_aplicacao: D1 };
+  igual([aoVencer(cdiV, vivo(vivoC)).resgatados[0].taxa, aoVencer(cdiV).resgatados[0].taxa], [1.18, 1.1],
+        "CDB comprado a 118% do CDI vence com 118%, e nao com os 110% do papel (que so valem para quem o app nunca viu)");
+  const semNada = venc("resg", []), porFora = aoVencer(semNada, vivo());
+  igual([guardou(porFora), porFora.historico.faltam, porFora.historico.completoDesde], [guardou(parteA), 0, "2026-09"],
+        "venceu sem a compra na janela, mas o app ja conhecia: nao conta como faltando");
+  igual([aoVencer(semNada, vivo({ data_aplicacao: null })).resgatados.length, aoVencer(semNada, vivo({ data_aplicacao: null })).historico.faltam], [0, 1],
+        "... e se a linha gravada tambem nao tinha a compra, falta mesmo");
+  perto(aoVencer(umaCota, vivo({ taxa: 0.12, valor_aplicado: P2, data_aplicacao: D1 })).resgatados[0].taxa, 0.15,
+        "gravado com a taxa do papel e a compra inteira na janela: vale a conta pela emissao");
+  perto(aoVencer(umaCota, vivo({ valor_aplicado: P2 / 2 })).resgatados[0].valor_aplicado, P2, "comprou mais depois da ultima leitura: vale a janela", 1e-9);
+  // resgatado ANTES do vencimento: rende so ate sair
+  const cedo = (movs, ant) => aoVencer(Object.assign(venc("resg", movs), { dueDate: "2028-08-17T03:00:00.000Z" }), ant);
+  const CP = { tipo:"BUY", data: D1 + "T00:00:00.000Z", qtd: 1, pu: P2, valor: P2 }, VD = { tipo:"SELL", data: "2026-08-03T00:00:00.000Z", qtd: 1, valor: 1100 };
+  const fimDe = r => [r.resgatados.map(c => c.vencimento + " " + c.resgate), r.historico.faltam];
+  igual(fimDe(cedo([CP, VD])), [["2026-08-03 2026-08-03"], 0], "vendido antes do vencimento: rende ate o dia da venda, e nao ate 2028");
+  igual(fimDe(cedo([CP], vivo({ vencimento: "2028-08-17", valor_aplicado: P2 }))), [["2026-08-14 2026-08-14"], 0], "... sem a venda na janela: ate a ultima vez que o app o viu");
+  igual(fimDe(cedo([CP], vivo({ vencimento: "2026-08-14", resgate: "2026-08-14", data_posicao: "2026-08-14", valor_aplicado: P2 }))), [["2026-08-14 2026-08-14"], 0],
+        "... e a saida guardada nao anda mais");
+  igual(fimDe(cedo([CP])), [[], 0], "... e se o app nunca o viu, nao inventa ate quando rendeu");
+  igual(fimDe(aoVencer(venc("resg", [Object.assign({}, CP, { qtd: 2 }), VD]))), [[T2 + " " + T2], 0], "vendeu so parte e levou o resto: ate o vencimento");
   const rm = V.rendimentoMensal([rg], { posicao: d("2026-09-19"), hoje: d("2026-09-19"), degraus: degC, irPresumido: 0.15 });
   perto(rm.meses.reduce((s, m) => s + m.bruto, 0), F2 - P2, "o vencido rende, somando os meses, exatamente resgate - aplicado", 1e-6);
   igual([rm.meses[0].mes, rm.meses[rm.meses.length - 1].mes, rm.meses.every(m => m.situacao === "passado")], ["2025-12", "2026-08", true],
@@ -1158,6 +1244,16 @@ function fim(){
   // corretora que respondeu so com vencidos tambem respondeu: nao mantem os vivos antigos dela
   const antigosOF = [{ instituicao:"XP", origem:"pluggy", externo_id:"x1" }, { instituicao:"BTG", origem:"pluggy", externo_id:"b1" },
                      { instituicao:"BTG", origem:"pluggy", externo_id:"b2" }, { origem:"planilha", nome:"P" }];
+  // Venceu e nao veio na resposta (ou veio sem a compra): vira guardado em vez de sumir do banco
+  const sai = extra => Object.assign({ origem:"pluggy", instituicao:"XP", externo_id:"a", nome:"CDB A", emissor:"A", indexador:"pre", taxa:0.12, vencimento:"2026-09-12",
+    saldo_liquido:1100, data_posicao:"2026-09-11", valor_aplicado:1000, data_aplicacao:"2026-01-05" }, extra || {});
+  const lidoS = { cdbs: [{ instituicao:"XP", externo_id:"vivo" }], resgatados: [{ instituicao:"XP", externo_id:"veio" }] };
+  const sumiu = l => (V.vencidosQueSumiram ? V.vencidosQueSumiram(l, lidoS, "2026-09-13") : []).map(c => [c.externo_id, c.resgate, c.data_posicao, c.saldo_liquido]);
+  igual(sumiu([sai(), sai({ externo_id:"b", data_aplicacao:null }), sai({ externo_id:"c", valor_aplicado:null })]),
+        [["a", "2026-09-12", "2026-09-12", 0], ["b", "2026-09-12", "2026-09-11", 1100], ["c", "2026-09-12", "2026-09-11", 1100]],
+        "venceu no sabado, com a posicao de sexta: com a compra conhecida rende dela; sem ela, fica o saldo e a data em que foi visto");
+  igual(sumiu([sai({ externo_id:"veio" }), sai({ externo_id:"vivo" }), sai({ vencimento:"2026-09-14" }), sai({ instituicao:"BTG" }), sai({ origem:"planilha" }), sai({ externo_id:null })]), [],
+        "... e ficam de fora: o que veio, o que ainda vence, o da corretora que nao respondeu e o da planilha");
   ok(typeof V.mantidosSemResposta === "function" &&
      JSON.stringify(V.mantidosSemResposta(antigosOF, { cdbs: [{ instituicao:"XP" }], resgatados: [{ instituicao:"BTG" }] })) === "[]",
      "corretora que respondeu so com vencidos: nao mantem os vivos antigos dela (o mesmo titulo vivo e vencido contava 2x)");
