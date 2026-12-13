@@ -81,9 +81,17 @@ Sem a data de aplicação, o rendimento daqui até o vencimento paga o **IR pres
 meta (SGS 432, que vem preenchida até o dia da próxima reunião do Copom) e as
 medianas do Focus (Olinda). A curva do CDI tem três camadas: o CDI que **já valeu**,
 dia útil a dia útil; a Selic meta **já decidida** até a próxima reunião; e o
-**futuro** pelo Focus (padrão), pela Selic de hoje ou por uma Selic digitada. Uma
-mudança de Selic entra no dia em que vigorou — o passado não muda. As taxas ficam em
-cache no aparelho (`localStorage`), não no banco.
+**futuro** pelo Focus (padrão), pela Selic de hoje ou por uma Selic digitada (enquanto
+ela não é digitada, vale o Focus). Uma mudança de Selic entra no dia em que vigorou — o
+passado não muda. As taxas ficam em cache no aparelho (`localStorage`), não no banco.
+
+O CDI que já valeu vem **junto com o app** (`VENC.CDI_BASE`, só os dias em que a taxa mudou,
+com a data em que a tabela foi tirada); o BC só completa daí em diante, em pedaços de até um
+ano. Sem isso, um pedaço que não chegasse deixava um ano sem CDI e as taxas de compra saíam
+erradas. A série guarda até que dia cada pedaço foi conferido (`VENC.pedacosTaxa` /
+`VENC.juntarTaxa`): pedaço que falhou fica por pedir, nunca vira "sem mudança". A inflação do
+cartão do Resumo é o IPCA (SGS 433). A busca mora no bloco `/*<taxas>*/`, testada em
+`tests/test_taxas.html` com o BC falso.
 
 **Posição direto da XP e do BTG (Open Finance).** A fonte principal é o Open Finance, via
 [Meu Pluggy](https://www.pluggy.ai/meu-pluggy) (grátis para uso pessoal, até 5 conexões,
@@ -107,7 +115,21 @@ seguinte), e os 49 do CDI com compra batem em 0,05 ponto. Título que quase não
 compra paga **juros todo mês** (o cupom sai do saldo) e é marcado sozinho. Vários lotes no
 mesmo dia contam como uma compra.
 
-Sem a compra na janela do Open Finance (a XP manda ~12 meses de movimentações; o BTG, ~3), o
+Quatro cuidados com o que a corretora manda (13/12/2026):
+
+- **A emissão nunca é a compra.** Sem movimentação de compra, o título fica com a data estimada
+  (e a tela diz) ou sem data; a data da emissão não entra no lugar.
+- **Comprado em mais de um dia**, ou com parte das cotas antes da janela: não há uma data só, e o
+  custo é a soma das compras (as cotas que a janela não mostra, pelo preço que a corretora mandou).
+  O campo de valor aplicado do BTG traz, nesse caso, todas as cotas ao preço de uma das compras.
+- **O dia do saldo pode vir adiantado.** Um sábado carimbado num saldo de sexta baixa a taxa de quem
+  comprou há pouco. O IOF dos primeiros 29 dias diz quantos dias o saldo tem de fato, e o app usa esse
+  dia (`VENC.diasDoSaldo`).
+- **Limite de pedidos por minuto.** Com muitos títulos a Pluggy recusa parte das movimentações. A
+  função espera e tenta de novo; o que ainda assim não vier usa a compra que o app já conhecia.
+
+Sem a compra na janela do Open Finance (ela começa numa data fixa, diferente em cada corretora, e
+vai acumulando), o
 prefixado vai **pelo resgate da emissão**: quantidade × PU de emissão (R$ 1.000, ou R$ 1 no
 fracionado) × (1 + taxa da emissão)^(du/252) é o que o título paga no vencimento, e a taxa de
 quem o tem é a que leva o bruto de hoje até lá (a data da compra sai de trás para a frente). Isso
@@ -180,16 +202,16 @@ lado a lado — para ver se o dinheiro que volta está sendo reaplicado a uma ta
   (líquido; juros mensais = principal + último juro — os juros do meio ficam no Calendário).
   **Aplicações**: todo título com data de aplicação no período, pelo valor aplicado, à taxa da compra.
   Título sem data ou valor de aplicação (planilha sem essas colunas) fica fora das aplicações, com aviso.
-- **Taxas** de cada lado, ponderadas pelo valor: por indexador, a taxa contratada média (pré em % a.a.,
-  pós em % do CDI, CDI + spread); juntando todos, o **equivalente em % do CDI** — cada título traduzido
-  pelo CDI da vida dele (o que valeu no passado, a curva das Premissas no futuro). Diferença
-  aplicações − vencimentos em pontos. LCI/LCA entram pela taxa contratada, sem ajuste do IR.
-- Toda taxa é a **contratada, antes do IR** — a mesma conta das taxas que se contratam hoje (110% do CDI
-  aparece como 110%). O IR sai só do valor em R$ dos vencimentos e entra na taxa apenas como peso da média
-  (cada vencimento pesa pelo que caiu na conta). A tela (cartões, cabeçalhos, "Como ler") e o Excel dizem isso.
+- **Taxas** de cada lado em **% ao ano, já sem o IR**, ponderadas pelo valor: no total, por mês e por
+  indexador. Para cada título é quanto ele rende por ano da compra ao vencimento, com o CDI que valeu no
+  passado e a curva das Premissas no futuro, e o IR da faixa do prazo dele (LCI/LCA isentas; sem a data da
+  compra, da posição em diante e com o IR das Premissas). Diferença aplicações − vencimentos em pontos: junta
+  a taxa que se conseguiu e o quanto o CDI mudou de uma época para a outra.
+- O **% do CDI** (antes do IR, como no papel) fica só no detalhe: nos títulos de cada mês e nas listas. Entre
+  épocas diferentes ele engana, porque o próprio CDI muda (pedido de 13/12/2026).
 - Na tabela Mês a mês, tocar no mês (a 1ª coluna, com a seta) abre logo abaixo os títulos daquele mês, um a
-  um — os que venceram e os que foram aplicados, com a data, a corretora, a taxa contratada e o equivalente em
-  % do CDI (`VENC.titulosDoMes`); as outras células seguem abrindo a observação.
+  um — os que venceram e os que foram aplicados, com a data, a corretora, a taxa contratada e quanto rende por
+  ano sem o IR (`VENC.titulosDoMes`); as outras células seguem abrindo a observação.
 - Tabelas: Comparação (por indexador), Mês a mês, Vencimentos do período e Aplicações do período. O
   Excel da aba, nesta visão, leva as quatro do período escolhido (taxa em `0,00%`) e a coluna
   "Observações". O período escolhido fica só no aparelho (`localStorage`).
@@ -226,6 +248,24 @@ O número mora em `fin_months.saidas_realizadas` (migração 010), gravado pelo 
 sempre; sem a migração, a sub-aba avisa e não grava. É só comparação: não muda a projeção (o
 patrimônio apurado continua vindo das contas). Cálculo no bloco `/*<realizado>*/`
 (`REALIZADO.comparaSaidas`), testado em `tests/test_realizado.html`.
+
+## Rendimento do patrimônio (Resumo e Plano → Realizado → Rendimentos)
+
+Quanto o patrimônio rende por mês, em % dele mesmo: **renda fixa (já sem o IR) + FIIs recebidos,
+divididos pelo patrimônio apurado no fim do mês anterior**. Ao lado vai o mesmo número do plano
+(rendimento previsto ÷ saldo inicial do mês). Vários meses juntam-se um sobre o outro, não por soma.
+É o número que não depende de onde está a Selic — a comparação é com a inflação (IPCA) e com o plano.
+
+- **Resumo**: cartão com o acumulado, o do plano, o ganho acima da inflação e uma barra por mês fechado
+  (tocar no mês mostra o dele). Some no modo discreto e enquanto não houver título nem mês que valha.
+- **Plano → Realizado → Rendimentos**: as colunas "% do patrimônio" e "No plano", mês a mês e no acumulado
+  (na tela e no Excel).
+- **Desde quando vale**: do primeiro mês em que os títulos que venceram estão guardados. Antes disso faltam
+  títulos, o rendimento sairia baixo, e a tela mostra "—".
+- **É "pelo menos isso"**: o que não é CDB, LCI/LCA nem FII (Tesouro, conta corrente) entra no patrimônio e
+  não no rendimento.
+
+Cálculo em `REALIZADO.sobrePatrimonio` e `REALIZADO.linhasRend`, testado em `tests/test_realizado.html`.
 
 ## Simulações
 
@@ -308,6 +348,8 @@ python -m http.server 8765
 # abrir http://localhost:8765/tests/test_simulacao.html    -> "TUDO PASSOU"
 # abrir http://localhost:8765/tests/test_dividendos.html   -> "TUDO PASSOU"
 # abrir http://localhost:8765/tests/test_pluggy_funcao.html -> "TUDO PASSOU" (a Edge Function com Deno e Pluggy falsos)
+# abrir http://localhost:8765/tests/test_taxas.html        -> "TUDO PASSOU" (a busca das taxas com o BC falso)
+# abrir http://localhost:8765/tests/test_realizado.html    -> "TUDO PASSOU"
 ```
 
 `tests/test_vencimentos.html` usa só CDBs inventados. A conferência com a planilha
