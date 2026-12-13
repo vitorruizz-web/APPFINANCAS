@@ -99,8 +99,9 @@ também vêm no app (`VENC.IPCA_BASE`), para o cartão não abrir sem ela. A bus
 [Meu Pluggy](https://www.pluggy.ai/meu-pluggy) (grátis para uso pessoal, até 5 conexões,
 renova a cada 24 h). A chave da Pluggy não pode ir ao navegador, então quem fala com ela é a
 Edge Function [`supabase/functions/pluggy-cdbs`](supabase/functions/pluggy-cdbs/index.ts): o app
-chama com o JWT do usuário, recebe só os campos que usa, mapeia com `VENC.lerPluggy` e grava
-em `fin_cdbs` com a mesma regra da planilha (lote novo, depois apaga os antigos). A aba
+chama com o JWT do usuário, recebe só os campos que usa, junta com o que já estava gravado
+(`VENC.sincronizar`, sem rede nem banco, para testar a sequência toda) e grava em `fin_cdbs`
+com a mesma regra da planilha (lote novo, depois apaga os antigos). A aba
 sincroniza sozinha se a posição tiver mais de 6 h; uma corretora que falhar mantém a posição
 anterior (e a tela avisa). Entra a renda fixa bancária (CDB, RDB, LC, LCI, LCA — LCI/LCA sem
 IR); Tesouro, debêntures e CRI/CRA ficam fora, com aviso. A planilha continua como plano B.
@@ -133,8 +134,10 @@ Seis cuidados com o que a corretora manda (13/12/2026):
 - **O que o app já sabia não se troca por informação pior.** A compra sai da janela com o tempo (a XP
   mostra uns 12 meses; o BTG, uns 3), pode vir só em parte e, depois do vencimento, vem com a taxa do
   papel. Nesses casos vale a compra gravada (custo, data e taxa) — desde que o saldo de hoje seja o de
-  antes mais o rendimento: quem comprou mais ou resgatou parte é lido de novo (`VENC.lerPluggy`,
-  `anteriores`). Só serve a linha gravada com a regra de leitura atual (`REGRA_PLUGGY`).
+  antes mais o rendimento. Quem comprou mais ou resgatou parte: as cotas das movimentações dizem quanto
+  do saldo já estava lá, e o custo acompanha; sem elas, é lido de novo. Só serve a linha gravada com a
+  regra de leitura atual (`REGRA_PLUGGY`); a corretora que falha justo na primeira leitura com a regra
+  nova fica anotada em `venc.regraVelha` e é relida quando voltar.
 - **Lista que veio pela metade** (uma página falhou) não troca a carteira: a corretora conta como quem
   não respondeu e mantém a posição anterior.
 
@@ -177,7 +180,8 @@ pedido); o futuro é a mesma projeção do calendário. Cálculo em `VENC.rendim
 - **Quem comprou antes da janela do Open Finance** ganha a data de compra de trás para a frente
   (o aplicado crescendo pela taxa — ou pelo CDI — até o bruto de hoje), conferida com a faixa de
   IR que a corretora provisiona.
-- **Os que já venceram entram até o vencimento** (quem foi resgatado antes, até sair): com a compra e a
+- **Os que já venceram entram até o vencimento** (quem foi resgatado antes, até o dia da venda ou, sem ela
+  à vista, até a última vez em que o app o viu): com a compra e a
   taxa que o app tinha com o título vivo ou, se nunca o viu, com a compra na janela (a função traz as
   movimentações de quem venceu no último ano). O título vira uma linha com `resgate` preenchido em
   `fin_cdbs` (migração 007), fora do calendário e da posição, e **fica guardado** — o app leva essas

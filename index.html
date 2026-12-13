@@ -2179,18 +2179,24 @@ window.VENC = (function () {
   // Com mais cotas em carteira do que compradas na janela, falta parte da compra: o saldo e
   // de todas as cotas e a compra, de algumas -- a conta dava quase o triplo da taxa do papel
   // (13/12/2026). Vale como quem comprou antes da janela: sem dia nem valor de compra.
+  // Com menos cotas do que as compradas num dia so, resgatou parte: `fica` = quanto sobrou. As
+  // que ficaram custaram o mesmo por cota, e a conta da taxa continua valendo (a corretora pode
+  // demorar a listar a venda e nao baixar o valor aplicado).
   function compraPluggy(inv) {
     const movs = inv.movimentos;
     if (!Array.isArray(movs)) return null;
-    const compras = movs.filter(m => m && m.tipo === "BUY");
+    const compras = movs.filter(m => m && m.tipo === "BUY"), vendas = movs.filter(m => m && m.tipo === "SELL");
     // varios lotes no MESMO dia (o BTG divide assim) sao uma compra so
     const dias = [...new Set(compras.map(m => diaBrasilia(m.data || m.liquidacao)))];
-    const cotas = compras.reduce((s, m) => s + (+m.qtd > 0 ? +m.qtd : NaN), 0);
-    const emParte = +inv.quantity > 0 && +inv.quantity > cotas * 1.001;     // cota nao informada (NaN): nao da para saber
+    const somaCotas = l => l.reduce((s, m) => s + (+m.qtd > 0 ? +m.qtd : NaN), 0), q = +inv.quantity, cotas = somaCotas(compras);
+    const emParte = q > 0 && q > cotas * 1.001;     // cota nao informada (NaN): nao da para saber
     const unica = compras.length >= 1 && dias.length === 1 && !!dias[0] && !emParte;
-    const soma = compras.reduce((s, m) => s + (+m.valor > 0 ? +m.valor : 0), 0);
-    return { n: compras.length, dia: unica ? dias[0] : null, valor: unica && soma > 0 ? soma : null, soma, cotas, emParte,
-             limpa: !movs.some(m => m && m.tipo && m.tipo !== "BUY" && m.tipo !== "TAX") };
+    const fica = unica && q > 0 && q < cotas * 0.999 ? q / cotas : 1;
+    const soma = fica * compras.reduce((s, m) => s + (+m.valor > 0 ? +m.valor : 0), 0);
+    // a venda listada tem de explicar as cotas que sobraram (senao, o saldo ainda pode ser o de antes dela)
+    const fecha = !vendas.length || (unica && Math.abs(cotas - somaCotas(vendas) - q) <= cotas * 0.001);
+    return { n: compras.length, dia: unica ? dias[0] : null, valor: unica && soma > 0 ? soma : null, soma, cotas, emParte, fica,
+             limpa: fecha && !movs.some(m => m && m.tipo && !/^(BUY|SELL|TAX)$/.test(m.tipo)) };
   }
   // Quanto custou. Com uma compra so, e o valor aplicado que a corretora manda. Com compras
   // em dias diferentes o BTG manda TODAS as cotas ao preco de UMA delas: o custo saia errado
@@ -2199,7 +2205,7 @@ window.VENC = (function () {
   function custoPluggy(inv, compra) {
     const orig = +inv.amountOriginal > 0 ? +inv.amountOriginal : null, q = +inv.quantity;
     if (!compra || !compra.n) return orig;
-    if (compra.dia) return orig || compra.valor;
+    if (compra.dia) return (compra.fica < 1 && compra.valor) || orig || compra.valor;
     const resto = q - compra.cotas;                     // NaN = cota nao informada: nao da para somar
     const faltam = Math.abs(resto) <= q * 1e-6 ? 0 : resto;   // (a soma de cotas com centavos sobra ou falta um fio)
     if (!compra.limpa || !(compra.soma > 0) || !(faltam >= 0) || (faltam > 0 && !orig)) return orig;
@@ -2218,7 +2224,7 @@ window.VENC = (function () {
     const votos = {};
     for (const inv of investimentos || []) {
       const c = compraPluggy(inv), ganho = +inv.amount - +inv.amountOriginal, veio = diaBrasilia(inv.date);
-      if (!c || !c.dia || !c.limpa || !veio || !(+inv.taxes2 > 0) || !(ganho >= 1)) continue;   // centavos: o arredondamento engana
+      if (!c || !c.dia || !c.limpa || c.fica < 1 || !veio || !(+inv.taxes2 > 0) || !(ganho >= 1)) continue;   // centavos: o arredondamento engana
       const n = IOF.findIndex(p => Math.abs(p - 100 * +inv.taxes2 / ganho) <= 1) + 1;
       const dia = dn(c.dia) + n, atraso = dn(veio) - dia;
       if (!n || atraso < 0 || atraso > 7) continue;
@@ -2233,12 +2239,21 @@ window.VENC = (function () {
   // deixa de mostrar a compra com o tempo (a XP manda ~12 meses; o BTG, ~3) e as vezes nao manda
   // as movimentacoes (a Pluggy limita os pedidos por minuto): sem isto, um CDB comprado a 118% do
   // CDI voltava a ser lido pelos 110% do papel, sem data (13/12/2026). So serve se o saldo de
-  // hoje e o de antes mais o rendimento: quem comprou mais ou resgatou parte tem outra compra.
+  // hoje e o de antes mais o rendimento. Quem comprou mais ou resgatou parte desde entao: as
+  // cotas das movimentacoes dizem quanto do saldo de hoje ja estava la, e o custo acompanha (com
+  // compra nova, `somada`: sem data, que ja nao e uma so). Sem elas, e outra compra: null.
   function compraConhecida(inv, g) {
     if (!g || !(+g.valor_aplicado > 0) || g.indexador !== taxaPluggy(inv).indexador) return null;
     const pos = diaBrasilia(inv.date), n = pos && g.data_posicao ? du(dn(g.data_posicao), dn(pos)) : 0;
-    const cresceu = +g.valor_bruto > 0 ? +inv.amount / +g.valor_bruto : 1;
-    return cresceu < 0.98 || cresceu > 1.005 * Math.pow(1.25, n / 252) ? null : g;
+    const bate = parte => { const cresceu = +g.valor_bruto > 0 ? +inv.amount * parte / +g.valor_bruto : 1;
+                            return cresceu >= 0.98 && cresceu <= 1.005 * Math.pow(1.25, n / 252); };
+    if (bate(1)) return g;
+    const desde = (inv.movimentos || []).filter(m => m && g.data_posicao && diaBrasilia(m.data || m.liquidacao) > g.data_posicao);
+    const soma = (tipo, campo) => desde.reduce((s, m) => s + (m.tipo === tipo ? +m[campo] || 0 : 0), 0);
+    const q = +inv.quantity, novas = soma("BUY", "qtd"), antes = q - novas + soma("SELL", "qtd");
+    if (!(q > 0) || !(antes > 0) || antes === q || !bate(antes / q)) return null;
+    return Object.assign({}, g, { valor_aplicado: (+g.valor_aplicado + soma("BUY", "valor")) * q / (antes + novas),
+                                  data_aplicacao: novas > 0 ? null : g.data_aplicacao, somada: novas > 0 });
   }
   // Onde a janela nao mostra a compra inteira, entra a conhecida, e a taxa e refeita pelo saldo
   // de hoje. Taxa igual a do papel: ela nao saiu da compra (feita em mais de um dia, nunca vista,
@@ -2247,9 +2262,9 @@ window.VENC = (function () {
   function comCompraConhecida(inv, g) {
     const c = compraPluggy(inv);
     if (!g || (c && c.n && !c.emParte)) return inv;
-    if (!g.data_aplicacao || (!g.juros_mensais && Math.abs(+g.taxa - taxaPluggy(inv).taxa) < 1e-6))
-      return Object.assign({}, inv, { amountOriginal: +g.valor_aplicado, movimentos: null });
-    return Object.assign({}, inv, { movimentos: [{ tipo: "BUY", data: g.data_aplicacao, qtd: +inv.quantity || null, valor: +g.valor_aplicado }] });
+    const soCusto = !g.data_aplicacao || (!g.juros_mensais && Math.abs(+g.taxa - taxaPluggy(inv).taxa) < 1e-6);
+    return Object.assign({}, inv, { amountOriginal: +g.valor_aplicado, movimentos: soCusto ? null
+      : [{ tipo: "BUY", data: g.data_aplicacao, qtd: +inv.quantity || null, valor: +g.valor_aplicado }] });
   }
   // Prefixado pelas condicoes de EMISSAO: o resgate e quantidade x PU de emissao (R$ 1.000,
   // ou R$ 1 em quem negocia fracionado) x (1 + taxa da emissao)^(du emissao->vencimento/252),
@@ -2358,6 +2373,17 @@ window.VENC = (function () {
     if (em && d < dn(em)) return null;                 // ninguem compra antes da emissao
     return iso(d);
   }
+  // Ate que dia rendeu o titulo que saiu: o vencimento ou, se vendeu tudo antes, o dia da venda
+  // (vendas = os dias das que estao a vista; tudo = elas somam a compra inteira, ou valem o saldo
+  // que o app viu por ultimo, se a compra ja nao esta a vista). Venda de antes
+  // da ultima vez que o app o viu vivo foi de uma parte so. Sem ela a vista, vale essa ultima vez
+  // -- um palpite, que se corrige quando a venda aparece. null = nunca visto, e nada diz quando.
+  function diaDaSaida(venc, vendas, tudo, g, hoje) {
+    const cedo = dn(venc) > hoje, v = vendas.slice().sort().pop();
+    const visto = !g ? null : !g.resgate ? g.data_posicao : g.resgate < venc ? g.resgate : null;
+    if (v && v < venc && (cedo || tudo) && !(visto && v < visto)) return v;
+    return cedo ? visto || (g ? iso(hoje) : null) : (g && g.resgate) || venc;
+  }
   // Titulo que saiu (o saldo vem zerado): entra no "quanto rendeu por mes" da compra ate sair. O
   // que o app gravou com ele vivo (g) vale mais do que o que o Open Finance mostra depois: a
   // janela pode trazer so parte da compra, ou nenhuma, e a taxa que vem e a do papel -- nos CDI da
@@ -2372,22 +2398,23 @@ window.VENC = (function () {
     const movs = (Array.isArray(inv.movimentos) ? inv.movimentos : []).filter(Boolean), dia = m => diaBrasilia(m.data || m.liquidacao);
     const compras = movs.filter(m => m.tipo === "BUY"), vendas = movs.filter(m => m.tipo === "SELL");
     const cotas = l => l.reduce((s, m) => s + (+m.qtd > 0 ? +m.qtd : 0), 0), qtd = cotas(compras);
-    const dias = [...new Set(compras.map(dia))], P = compras.reduce((s, m) => s + (+m.valor > 0 ? +m.valor : 0), 0);
-    // Ate quando rendeu: o vencimento. Quem saiu antes, ate o dia em que vendeu tudo -- sem a venda
-    // na janela, ate a ultima vez que o app o viu (e o que nunca viu fica de fora).
-    const venda = qtd > 0 && cotas(vendas) >= qtd * 0.999 ? vendas.map(dia).sort().pop() : null;
-    const T = g && g.resgate ? g.resgate : venda && venda < venc ? venda : !(dn(venc) > hoje) ? venc : g ? g.data_posicao : null;
+    const dias = [...new Set(compras.map(dia))], bruta = compras.reduce((s, m) => s + (+m.valor > 0 ? +m.valor : 0), 0);
+    const vendido = g && !g.resgate ? vendas.reduce((s, m) => s + (dia(m) > g.data_posicao && +m.valor > 0 ? +m.valor : 0), 0) : 0;
+    const tudo = (qtd > 0 && Math.abs(cotas(vendas) - qtd) <= qtd * 0.001) || (vendido > 0 && +g.valor_bruto > 0 && vendido >= +g.valor_bruto * 0.98);
+    const T = diaDaSaida(venc, vendas.map(dia).filter(Boolean), tudo, g, hoje);
     if (!T) return null;
+    // resgatou parte antes de sair: o custo e o das cotas que ficaram, como nos vivos
+    const fica = qtd > 0 ? Math.max(0, 1 - cotas(vendas.filter(m => dia(m) < T)) / qtd) : 1, P = bruta * fica;
     const naJanela = dias.length === 1 && !!dias[0] && P > 0 && dn(dias[0]) < dn(T), doPapel = g && Math.abs(+g.taxa - tx.taxa) < 1e-6;
-    if (g && g.data_aplicacao && +g.valor_aplicado > 0 && (!naJanela || +g.valor_aplicado > P * 1.001 ||
+    if (g && g.data_aplicacao && +g.valor_aplicado > 0 && (!naJanela || +g.valor_aplicado > P * 1.001 || (!doPapel && g.data_aplicacao === dias[0]) ||
         (+g.valor_aplicado > P * 0.98 && (!doPapel || g.juros_mensais))))      // (ate 2%: o juro corrido no preco de quem paga todo mes)
       return { taxaDe: doPapel ? "aproximada" : "exata", cdb: Object.assign({}, g, { vencimento: T, resgate: T, data_posicao: T, saldo_liquido: 0 }) };
-    if (!naJanela) return { falta: T };
+    if (!naJanela || (g && +g.valor_aplicado > bruta * 1.001)) return { falta: T };      // (a gravada sem data, e a janela so com um pedaco)
     const d0 = dias[0], pu = +compras[0].pu, em = diaBrasilia(inv.issueDate);
     let taxa = tx.taxa, taxaDe = "aproximada", F = null;
     if (tx.indexador === "pre") {
       if (confere && qtd > 0 && pu > 0 && em) {
-        const Fe = qtd * (pu < 50 ? 1 : 1000) * Math.pow(1 + tx.taxa, du(dn(em), dn(T)) / 252);
+        const Fe = qtd * fica * (pu < 50 ? 1 : 1000) * Math.pow(1 + tx.taxa, du(dn(em), dn(T)) / 252);
         const r = Math.pow(Fe / P, 252 / du(dn(d0), dn(T))) - 1;
         if (r > 0 && r < 0.5) { taxa = Math.round(r * 1e6) / 1e6; taxaDe = "exata"; F = Fe; }
       }
@@ -2440,11 +2467,12 @@ window.VENC = (function () {
     for (const c of (opts && opts.anteriores) || []) if (c.externo_id) gravadas[c.externo_id] = c;
     const venceu = i => i.status === "TOTAL_WITHDRAWAL" ||
       (!(+i.balance > 0) && i.dueDate && isFinite(hoje) && dn(diaBrasilia(i.dueDate)) <= hoje);
-    const conhecida = i => venceu(i) ? null : compraConhecida(i, gravadas[i.id]);
+    const conhecidas = {};                            // id -> a compra que o app ja conhecia, nos vivos em que ela serve
+    const comConhecida = i => comCompraConhecida(i, conhecidas[i.id] = venceu(i) ? null : compraConhecida(i, gravadas[i.id]));
     // lista que parou no meio (a pagina seguinte falhou) trocaria a carteira por um pedaco dela: a
     // corretora conta como quem nao respondeu, e o app mantem a posicao anterior
     const pelaMetade = new Set(((resp && resp.itens) || []).filter(i => /^investimentos HTTP/.test(i.erro || "")).map(i => i.conector));
-    const investimentos = ((resp && resp.investimentos) || []).filter(i => !pelaMetade.has(i.conector)).map(i => comCompraConhecida(i, conhecida(i)));
+    const investimentos = ((resp && resp.investimentos) || []).filter(i => !pelaMetade.has(i.conector)).map(comConhecida);
     const diaCerto = diasDoSaldo(investimentos);
     // CDI que parou ha mais de uma semana (o BC nao respondeu neste aparelho) e como nao ter CDI
     const cdi = opts && opts.cdi && !(opts.cdi.ate && isFinite(hoje) && du(dn(opts.cdi.ate), hoje) > 6) ? opts.cdi : null;
@@ -2456,14 +2484,16 @@ window.VENC = (function () {
       if (venceu(inv) && BANCARIA[String(inv.subtype || "").toUpperCase()]) { brutosResg.push(inv); continue; }
       const r = dePluggy(inv, inv.conector, hoje, cdi), a = gravadas[inv.id];
       if (r.aviso) { avisos.push(Object.assign({ instituicao: inv.conector || null }, r.aviso)); continue; }
-      // a taxa de uma compra nao muda: se hoje nao da para refazer (CDI por chegar, resgate de parte), vale a gravada
+      // a taxa de uma compra nao muda: se hoje nao da para refazer (CDI por chegar, juros ou resgate no meio), vale
+      // a gravada. Com resgate, menos o "paga juros todo mes": pode ter sido a venda que derrubou o saldo
+      const vendeu = (inv.movimentos || []).some(m => m && m.tipo === "SELL");
       if (a && (r.taxaDe === "aguardando" || r.taxaDe === "emissao") && r.cdb.data_aplicacao && a.data_aplicacao === r.cdb.data_aplicacao &&
-          a.indexador === r.cdb.indexador && (a.juros_mensais || Math.abs(+a.taxa - r.cdb.taxa) > 1e-6)) {
+          a.indexador === r.cdb.indexador && (a.juros_mensais ? !vendeu : Math.abs(+a.taxa - r.cdb.taxa) > 1e-6)) {
         Object.assign(r.cdb, { taxa: +a.taxa, juros_mensais: !!a.juros_mensais });
         r.taxaDe = a.juros_mensais ? "juros" : "compra";
       }
       cdbs.push(r.cdb);
-      lidos.push({ inv, r, g: conhecida(veio) });
+      lidos.push({ inv, r, g: conhecidas[inv.id] });
       if (r.cdb.data_posicao && (!posicao || r.cdb.data_posicao > posicao)) posicao = r.cdb.data_posicao;
     }
     // Prefixado sem a compra: se, NESTA corretora, a conta pela emissao bate com a taxa
@@ -2506,16 +2536,18 @@ window.VENC = (function () {
     let estimadas = 0;
     for (const { inv, r, g } of lidos) {
       if (r.cdb.data_aplicacao) continue;
-      const d = (g && g.data_aplicacao) || estimarAplicacao(r.cdb, inv, cdi);
+      // custo certo, somado de compras de idades diferentes: o IR vem de mais de uma faixa, e nao confere nada
+      const c = compraPluggy(inv), varias = (g && g.somada) || (c && c.n > 1 && c.limpa && !c.dia && !c.emParte);
+      const d = (g && g.data_aplicacao) || estimarAplicacao(r.cdb, varias ? Object.assign({}, inv, { taxes: 0 }) : inv, cdi);
       if (d) { r.cdb.data_aplicacao = d; estimadas++; }
     }
-    // os que ja venceram
-    const resgatados = [], faltam = [];
+    // os que ja venceram (ou sairam antes)
+    const resgatados = [], faltam = [], semCompra = {};
     let exatos = 0;
     for (const inv of brutosResg) {
       const x = resgatadoPluggy(inv, inv.conector, !!confere[inv.conector || ""], gravadas[inv.id], hoje);
       if (!x) continue;
-      if (x.falta) { faltam.push(x.falta); continue; }
+      if (x.falta) { faltam.push(x.falta); if (inv.id) semCompra[inv.id] = x.falta; continue; }
       resgatados.push(x.cdb);
       if (x.taxaDe === "exata") exatos++;
     }
@@ -2523,7 +2555,7 @@ window.VENC = (function () {
     // vencimento de quem venceu sem a compra na janela; depois da posicao, se ainda ha
     // titulo sem data de compra (ele so conta dali); e nunca antes do primeiro
     // vencimento que o Open Finance ainda mostra (o que venceu antes some de la).
-    const vencs = brutosResg.map(i => diaBrasilia(i.dueDate)).filter(Boolean).sort();
+    const vencs = brutosResg.map(i => diaBrasilia(i.dueDate)).filter(v => v && !(dn(v) > hoje)).sort();
     const semData = cdbs.filter(c => !c.data_aplicacao).length;
     const marcos = [];
     if (faltam.length) marcos.push(proxMesDe(faltam.slice().sort().pop().slice(0, 7)));
@@ -2532,7 +2564,7 @@ window.VENC = (function () {
     const historico = { completoDesde: marcos.sort().pop() || null, faltam: faltam.length,
       faltamDe: faltam.length ? faltam.slice().sort()[0] : null, faltamAte: faltam.length ? faltam.slice().sort().pop() : null,
       horizonte: vencs[0] || null, semData, estimadas, resgatados: resgatados.length, exatos };
-    return { cdbs, avisos, taxas, posicao, resgatados, historico, itens: (resp && resp.itens) || [] };
+    return { cdbs, avisos, taxas, posicao, resgatados, semCompra, historico, itens: (resp && resp.itens) || [] };
   }
 
   // ------------------------------------------------ o que venceu fica guardado
@@ -2604,11 +2636,33 @@ window.VENC = (function () {
   // sem a compra: vira guardado com o que ja se sabia dele, em vez de sumir. Com a compra, rende
   // dela; sem ela, ficam o saldo e o dia em que foi visto, que deixam projetar o que caiu na conta.
   // Quem manda e o dia de hoje, nao o da posicao: no domingo ela e de sexta, e o que venceu no
-  // sabado sumia do banco (13/12/2026).
+  // sabado sumia do banco (13/12/2026). Quem saiu antes do vencimento vai ate o dia que a leitura achou.
   function vencidosQueSumiram(antigos, lido, hoje) {
     const vieram = lido.cdbs.concat(lido.resgatados), ids = new Set(vieram.map(c => c.externo_id)), responderam = new Set(vieram.map(c => c.instituicao));
-    return (antigos || []).filter(c => c.origem === "pluggy" && c.externo_id && responderam.has(c.instituicao) && !ids.has(c.externo_id) && c.vencimento <= hoje)
-      .map(c => Object.assign({}, c, { resgate: c.vencimento }, temCompraT(c) ? { data_posicao: c.vencimento, saldo_liquido: 0 } : null));
+    const fim = c => (lido.semCompra || {})[c.externo_id] || c.vencimento;
+    return (antigos || []).filter(c => c.origem === "pluggy" && c.externo_id && responderam.has(c.instituicao) && !ids.has(c.externo_id) && fim(c) <= hoje)
+      .map(c => Object.assign({}, c, { vencimento: fim(c), resgate: fim(c) }, temCompraT(c) ? { data_posicao: fim(c), saldo_liquido: 0 } : null));
+  }
+  // O que falta no passado, com uma corretora fora do ar: o que faltava dela so a ultima leitura boa
+  // (a) sabe, e da que respondeu vale a de hoje (b). Fica o pior das duas: antes avisar a mais.
+  function juntarHistorico(a, b) {
+    const dias = [a.faltamDe, b.faltamDe, a.faltamAte, b.faltamAte].filter(Boolean).sort(), ate = dias[dias.length - 1] || null;
+    return Object.assign({}, a, { faltam: Math.max(+a.faltam || 0, b.faltam), faltamDe: dias[0] || null, faltamAte: ate, horizonte: a.horizonte || b.horizonte,
+      completoDesde: [a.completoDesde, ate && proxMesDe(ate.slice(0, 7)), b.semData ? b.completoDesde : null].filter(Boolean).sort().pop() || null });
+  }
+  // A sincronizacao inteira, sem rede nem banco: a resposta do Open Finance sobre o que ja estava
+  // gravado ({ cdbs, guardados, venc = as preferencias }) -> as linhas da posicao nova e o que se
+  // anota. So se confia na linha viva lida pela regra de hoje (opts.regra): a corretora que nao
+  // respondeu segue com as que tinha e, se eram de uma regra antiga, vai anotada em `regraVelha` --
+  // quando voltar, e lida da janela, como na primeira vez.
+  function sincronizar(resp, gravado, opts) {
+    const p = gravado.venc || {}, cdbs = gravado.cdbs || [];
+    const vale = c => p.regra === opts.regra && (p.regraVelha || []).indexOf(c.instituicao) < 0;
+    const lido = lerPluggy(resp, { hoje: opts.hoje, cdi: opts.cdi, anteriores: cdbs.filter(vale).concat(gravado.guardados || []) });
+    const mantidos = mantidosSemResposta(cdbs, lido);
+    return { lido, mantidos, linhas: lido.cdbs.concat(mantidos, lido.resgatados, vencidosQueSumiram(cdbs, lido, iso(opts.hoje))),
+             historico: mantidos.length && p.historico ? juntarHistorico(p.historico, lido.historico) : lido.historico,
+             regraVelha: [...new Set(mantidos.filter(c => !vale(c)).map(c => c.instituicao))] };
   }
   // A partir de que mes o app tem TUDO o que venceu (e o que foi aplicado e ja venceu):
   // o marco gravado na primeira atualizacao que passou a guardar os vencidos; sem ele, o
@@ -2727,7 +2781,7 @@ window.VENC = (function () {
 
   return { dn, iso, dow, dataBR, pascoa, feriados, ehUtil, proxUtil, du, aliquotaIR,
            guardarVencidos, completoDesde, periodo, atalhoPeriodo, titulosDoMes, linhaNota, chaveNota, comJurosMensais,
-           mantidosSemResposta, vencidosQueSumiram,
+           mantidosSemResposta, vencidosQueSumiram, sincronizar,
            diaBrasilia, taxaPluggy, diasDoSaldo, dePluggy, lerPluggy, rendimentoMensal, taxaMedia, problemasConexao,
            FGC, CONGLOMERADOS, chaveEmissor, raizEmissor, nomeEmissor, cobertoFGC, grupoEmissor, porInstituicao,
            dataReuniao, CDI_BASE, IPCA_BASE, pedacosTaxa, juntarTaxa, mudancas, curvaCDI, cdiEm, fator, projetar, datasCupom, agenda,
@@ -5967,8 +6021,7 @@ function explicarErroPluggy(e){
 }
 // Uma corretora que falhou (consentimento vencido, instabilidade) NAO pode apagar a
 // posicao dela: os titulos que ela tinha no lote anterior seguem, com a data antiga,
-// ate a proxima sincronizacao boa -- e a tela avisa.
-function manterQuemFalhou(lido){ return VENC.mantidosSemResposta(estado.cdbs, lido).map(semIds); }
+// ate a proxima sincronizacao boa (VENC.sincronizar) -- e a tela avisa.
 function sincronizarPluggy(manual){
   if (sincronizando) return sincronizando;
   if (disfarce){ if (manual) bloqueadoPeloDisfarce(); return Promise.resolve(false); }
@@ -5983,24 +6036,19 @@ function sincronizarPluggy(manual){
       const deg = VENC.curvaCDI(taxas, "hoje", VENC.dn(hojeISO()));
       // quem manter, quem sumiu e a compra que ja se conhecia saem do BANCO, nao da memoria deste aparelho
       if (!(await recarregarCdbs())) throw new Error("não consegui reler a posição gravada — nada foi gravado");
-      const lido = VENC.lerPluggy(resp, { hoje: VENC.dn(hojeISO()),
-        cdi: deg ? { degraus: deg, desde: cdiDesde(), ate: taxas.cdiData } : null,
-        anteriores: (prefVenc().regra === REGRA_PLUGGY ? estado.cdbs : []).concat(estado.cdbsResgatados || []) });
-      const mantidos = manterQuemFalhou(lido);
-      // corretora que nao respondeu: o "completo desde" dela, so a ultima leitura boa sabe
-      const historico = (mantidos.length && historicoVenc()) || lido.historico;
-      const sumidos = VENC.vencidosQueSumiram(estado.cdbs, lido, hojeISO()).map(semIds);
+      const { lido, mantidos, linhas, historico, regraVelha } = VENC.sincronizar(resp,
+        { cdbs: estado.cdbs, guardados: estado.cdbsResgatados, venc: Object.assign(prefVenc(), { historico: historicoVenc() }) },
+        { hoje: VENC.dn(hojeISO()), regra: REGRA_PLUGGY, cdi: deg ? { degraus: deg, desde: cdiDesde(), ate: taxas.cdiData } : null });
       sincInfo = { em: new Date().toISOString(), regra: REGRA_PLUGGY, itens: lido.itens, avisos: lido.avisos, taxas: lido.taxas, n: lido.cdbs.length,
                    mantidos: [...new Set(mantidos.map(c => c.instituicao))], historico, erro: null };
-      const todos = lido.cdbs.concat(mantidos, lido.resgatados, sumidos);
       if (!lido.cdbs.length && !mantidos.length){
         sincInfo.erro = "o Open Finance não devolveu nenhum título de renda fixa bancária";
         if (manual) toast(sincInfo.erro);
         return false;
       }
-      if (!(await gravarPosicao(todos, lido.posicao || hojeISO()))){ sincInfo.erro = "não gravou a posição"; return false; }
+      if (!(await gravarPosicao(linhas.map(semIds), lido.posicao || hojeISO()))){ sincInfo.erro = "não gravou a posição"; return false; }
       // a fonte e o "completo desde" ficam no banco: o celular le daqui sem sincronizar
-      estado.settings.venc = Object.assign(prefVenc(), { fonte: "pluggy", historico, regra: REGRA_PLUGGY });
+      estado.settings.venc = Object.assign(prefVenc(), { fonte: "pluggy", historico, regra: REGRA_PLUGGY, regraVelha });
       gravarPrefs().catch(() => {});
       if (manual){
         toast("Sincronizado: " + lido.cdbs.length + " títulos" +

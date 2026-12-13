@@ -615,11 +615,36 @@ function fim(){
   igual(ateCDI("2026-03-02", [Object.assign({}, antes118, { taxa: 1.1, juros_mensais: true })]).cdbs[0].juros_mensais, true, "... e quem paga juros todo mes segue pagando");
   igual(taxaData(ateCDI("2026-09-17", [antes118], { amount: brutoCdi / 2, amountOriginal: 500, movimentos: [COMPRA("2026-01-05", 1000),
           { tipo: "SELL", data: "2026-09-16T00:00:00.000Z", qtd: 0.5, valor: 540 }] })).slice(0, 2), [1.18, "2026-01-05"],
-        "resgatou parte: o saldo ja nao diz a taxa, mas a da compra nao muda");
+        "resgatou parte, e as cotas ainda nao baixaram: o saldo ja nao diz a taxa, mas a da compra nao muda");
+  // Sobrou metade das cotas: custaram o mesmo por cota, e a taxa e a mesma. A corretora pode demorar a listar a
+  // venda e nao baixar o valor aplicado -- o saldo de metade contra o custo inteiro parecia "paga juros todo mes"
+  const DUAS = Object.assign(COMPRA("2026-01-05", 1000), { qtd: 2 }), SAIU = { tipo: "SELL", data: "2026-09-16T00:00:00.000Z", qtd: 1, valor: 540 };
+  const metade = (extra, ant) => { const c = ateCDI("2026-09-17", ant, Object.assign({ quantity: 1, amount: brutoCdi / 2, amountOriginal: 1000, movimentos: [DUAS] }, extra || {})).cdbs[0];
+    return [c.taxa, c.data_aplicacao, c.valor_aplicado, c.juros_mensais]; };
+  const certaM = [1.18, "2026-01-05", 500, false];
+  igual([metade(), metade({ movimentos: [DUAS, SAIU] }), metade({ movimentos: [DUAS, SAIU], amountOriginal: 500 })], [certaM, certaM, certaM],
+        "resgatou metade (venda por listar, listada, e com o valor aplicado ja baixado): custo das cotas que ficaram, taxa da compra");
+  const gravM = Object.assign({}, antes118, { valor_aplicado: 500, valor_bruto: brutoCdi / 2 });
+  igual(metade({ movimentos: null }, [gravM]), certaM, "... e na vez em que a movimentacao nao vem, vale o custo que o app ja conhecia");
+  igual(metade({ quantity: 2, movimentos: [DUAS, SAIU] }, [Object.assign({}, gravM, { taxa: 1.1, juros_mensais: true })]).slice(0, 2).concat(
+        metade({ quantity: 2, movimentos: [DUAS, SAIU] }, [Object.assign({}, gravM, { taxa: 1.1, juros_mensais: true })])[3]), [1.1, "2026-01-05", false],
+        "com resgate a vista, o \"paga juros todo mes\" gravado nao se herda: foi a venda que derrubou o saldo");
   // a compra gravada so serve se o saldo de hoje e o de antes mais o rendimento
   const menor = f => Object.assign({}, emDois, { valor_aplicado: 2 * puEm(DA), valor_bruto: hojeR * f, data_posicao: "2026-09-14" });
   perto(denovo({}, [menor(2 / 3)]).cdbs[0].valor_aplicado, 3 * puEm(DB), "comprou mais depois da ultima leitura: vale o valor da corretora", 1e-9);
   perto(denovo({}, [menor(1.5)]).cdbs[0].valor_aplicado, 3 * puEm(DB), "resgatou parte: idem", 1e-9);
+  // ... mas com a movimentacao a vista as cotas dizem quanto do saldo de hoje ja estava la: soma a compra nova, ou tira a parte vendida
+  const eraDe = q => Object.assign({}, emDois, { valor_aplicado: q * puEm(DA), valor_bruto: q * puEm("2026-09-14"), data_posicao: "2026-09-14", data_aplicacao: DA, taxa: 0.1501 });
+  const maisUma = denovo({ movimentos: [lote("2026-09-15", 1)] }, [eraDe(2)]).cdbs[0], vendeu1 = denovo({ movimentos: [{ tipo: "SELL", data: "2026-09-16T00:00:00.000Z", qtd: 1, valor: 1200 }] }, [eraDe(4)]).cdbs[0];
+  perto(maisUma.valor_aplicado, 2 * puEm(DA) + puEm("2026-09-15"), "comprou mais, e a 1a compra ja saiu da janela: o custo que o app conhecia mais o da compra nova", 1e-9);
+  ok(maisUma.data_aplicacao > DA && maisUma.data_aplicacao < "2026-09-15", "... com a data estimada entre as duas (" + maisUma.data_aplicacao + ")");
+  // compras de idades diferentes pagam aliquotas diferentes: a faixa do IR nao confere a data do meio
+  const misto = { taxes: 0.175 * (hojeR - maisUma.valor_aplicado) };
+  igual([denovo(Object.assign({ movimentos: [lote("2026-09-15", 1)] }, misto), [eraDe(2)]).cdbs[0].data_aplicacao, datas([lote(DB, 1), lote(DA, 2)], 3 * puEm(DB), misto).data_aplicacao],
+        [maisUma.data_aplicacao, emDois.data_aplicacao], "... tambem quando o IR vem de duas faixas (com a 1a compra fora da janela ou nela)");
+  igual([+vendeu1.valor_aplicado.toFixed(6), vendeu1.data_aplicacao], [+(3 * puEm(DA)).toFixed(6), DA], "vendeu 1 de 4 cotas, com a compra ja fora da janela: custo das 3 que ficaram, na mesma data");
+  igual(resumoC(denovo({ movimentos: [lote("2026-09-15", 1)] }, [eraDe(3)]).cdbs[0]).slice(0, 2), [+(3 * puEm(DA)).toFixed(6), DA],
+        "compra nova listada antes de entrar no saldo: ainda vale so a conhecida");
   igual([nula({ amount: 2 * Bv, amountOriginal: 2.1 * Pv }, gravada({ valor_bruto: Bv, data_posicao: "2026-09-17" })).taxas.emissao,
          nula({}, gravada({ valor_bruto: Bv / Math.pow(1.15, 1 / 252), data_posicao: "2026-09-17" })).taxas.compra], [1, 1],
         "... tambem na compra de um dia so (e, com o saldo que cresceu so pela taxa, a gravada vale)");
@@ -715,6 +740,63 @@ function fim(){
         "... e a saida guardada nao anda mais");
   igual(fimDe(cedo([CP])), [[], 0], "... e se o app nunca o viu, nao inventa ate quando rendeu");
   igual(fimDe(aoVencer(venc("resg", [Object.assign({}, CP, { qtd: 2 }), VD]))), [[T2 + " " + T2], 0], "vendeu so parte e levou o resto: ate o vencimento");
+  const compradoP2 = { valor_aplicado: P2, data_aplicacao: D1 };
+  const doAr = Object.assign({ vencimento: "2028-08-17", resgate: "2028-08-17", data_posicao: "2028-08-17" }, compradoP2);
+  igual([fimDe(cedo([CP, VD], vivo(doAr))), fimDe(cedo([], vivo(doAr)))], [[["2026-08-03 2026-08-03"], 0], [["2026-09-19 2026-09-19"], 0]],
+        "guardado com a saida no futuro (a versao antiga gravava o vencimento): vale o dia da venda e, sem ela a vista, hoje");
+  const VT = Object.assign({}, VD, { data: "2026-09-01T00:00:00.000Z" }), saiu14 = Object.assign({ vencimento: "2026-08-14", resgate: "2026-08-14" }, compradoP2);
+  igual([fimDe(cedo([CP, VT], vivo(saiu14))), fimDe(cedo([VT], vivo(saiu14))), fimDe(aoVencer(venc("resg", [CP, VD]), vivo(Object.assign({ resgate: T2, data_posicao: T2 }, compradoP2))))],
+        [[["2026-09-01 2026-09-01"], 0], [["2026-09-01 2026-09-01"], 0], [["2026-08-03 2026-08-03"], 0]],
+        "a venda apareceu depois (com ou sem a compra a vista): a saida guardada, que era um palpite, passa a ser o dia dela");
+  const VP = { tipo:"SELL", data: "2026-06-10T00:00:00.000Z", qtd: 2, valor: 2100 };
+  igual([fimDe(aoVencer(venc("resg", [CP, VP]), vivo())), fimDe(aoVencer(venc("resg", [CP, VP]))), fimDe(cedo([CP, VP], vivo({ vencimento: "2028-08-17" })))],
+        [[[T2 + " " + T2], 0], [[], 1], [["2026-08-14 2026-08-14"], 0]],
+        "venda de antes da ultima vez em que o app o viu vivo (ou de mais cotas do que a compra a vista) foi so de uma parte: nao e a saida");
+  // a venda depois da ultima vez em que o app o viu, com o vencimento tambem ja passado e a compra fora da janela: o valor diz se foi tudo
+  const VF = Object.assign({}, VD, { data: "2026-08-15T00:00:00.000Z" }), sabia = vivo({ data_posicao: "2026-08-10", valor_bruto: 1100 }), vendeuAntes = l => aoVencer(venc("resg", l), sabia);
+  const foiTudo = vendeuAntes([VF]);
+  igual([fimDe(foiTudo), fimDe(aoVencer(venc("resg", [VF]), foiTudo.resgatados[0])), fimDe(vendeuAntes([Object.assign({}, VF, { valor: 550 })]))],
+        [[["2026-08-15 2026-08-15"], 0], [["2026-08-15 2026-08-15"], 0], [[T2 + " " + T2], 0]],
+        "vendeu dias antes do vencimento, sem a compra a vista: se a venda vale o saldo que o app conhecia, saiu nela; se vale so uma parte, foi ate o vencimento");
+  const cdiP = Object.assign(venc("resg", [Object.assign({}, CP, { qtd: 2, valor: 2 * P2 }), Object.assign({}, VP, { qtd: 1 })]), { rate: 110, rateType: "CDI" });
+  igual([aoVencer(cdiP, vivo(vivoC)), aoVencer(cdiP)].map(r => [r.resgatados[0].valor_aplicado, r.resgatados[0].taxa]), [[P2, 1.18], [P2, 1.1]],
+        "resgatou metade e o resto venceu: o custo das cotas que ficaram, com a taxa que o app conhecia");
+  const nuncaVi = cedo([VD]);
+  igual([fimDe(nuncaVi), nuncaVi.historico.faltamAte, nuncaVi.historico.completoDesde], [[[], 1], "2026-08-03", "2026-09"],
+        "saiu antes do vencimento, com a venda a vista e a compra nao: falta, e o passado so fica completo dali em diante");
+  const semCpa = vivo({ vencimento: "2028-08-17", data_aplicacao: null }), leu1 = cedo([], semCpa), guardado1 = V.vencidosQueSumiram([semCpa], leu1, "2026-09-19");
+  igual([fimDe(leu1), guardado1.map(c => [c.vencimento, c.resgate, c.data_posicao, c.saldo_liquido]), fimDe(cedo([], guardado1[0] || null))],
+        [[[], 1], [["2026-08-14", "2026-08-14", "2026-08-14", 3200]], [[], 1]],
+        "... e o que o app viu sem a compra fica guardado ate a ultima vez em que apareceu, e segue contando como faltando nas proximas");
+  const pedaco = aoVencer(umaCota, vivo({ data_aplicacao: null }));
+  igual([pedaco.resgatados.length, pedaco.historico.faltam], [0, 1],
+        "a janela mostra 1 das 3 cotas e a gravada nao tem data: falta -- guardar so esse pedaco trocaria o custo certo por um menor");
+  // a sincronizacao inteira, uma depois da outra: o que a corretora que falhou deixa para a proxima
+  if (ok(typeof V.sincronizar === "function", "VENC.sincronizar existe")){
+    const sinc = (l, g) => V.sincronizar({ itens: [], investimentos: l }, Object.assign({ cdbs: [], guardados: [], venc: {} }, g),
+      { hoje: d("2026-09-19"), regra: 2, cdi: { degraus: degC, desde: "2025-10-06" } });
+    const doBTG = extra => Object.assign({}, INV, { id: "b", conector: "BTG", amount: brutoC, movimentos: [COMPRA("2026-03-10", 1000)] }, extra || {});
+    const daXP = { origem: "pluggy", externo_id: "x", instituicao: "XP", nome: "CDB X", emissor: "X", tipo: "CDB", indexador: "pre", taxa: 0.148, vencimento: "2028-03-15",
+      saldo_liquido: 1180.5, valor_bruto: 1212.4, valor_aplicado: 1000, data_aplicacao: "2025-03-10", data_posicao: "2026-09-17", juros_mensais: true };   // a regra antiga gravava a emissao como compra
+    const hXP = { faltam: 2, faltamDe: "2026-05-04", faltamAte: "2026-06-10", completoDesde: "2026-07", horizonte: "2026-03-02", semData: 0 };
+    const linha = (s, id) => s.linhas.filter(c => c.externo_id === id).map(c => [c.data_aplicacao, c.juros_mensais]);
+    const s1 = sinc([doBTG()], { cdbs: [daXP], venc: { historico: hXP } });
+    igual([linha(s1, "x"), linha(s1, "b"), s1.mantidos.length, s1.regraVelha, s1.historico], [[["2025-03-10", true]], [["2026-03-10", false]], 1, ["XP"], hXP],
+          "a XP nao respondeu na 1a leitura com a regra nova: as linhas dela seguem, anotadas como da regra velha, e o que faltava dela tambem");
+    const depois = { cdbs: s1.linhas, venc: { historico: s1.historico, regra: 2, regraVelha: s1.regraVelha } }, xVoltou = Object.assign({}, INV, { id: "x", conector: "XP", movimentos: [] });
+    const s2 = sinc([xVoltou, doBTG({ movimentos: null })], depois);
+    igual([linha(s2, "x"), linha(s2, "b"), s2.regraVelha], [[[null, false]], [["2026-03-10", false]], []],
+          "... quando volta, ela e lida da janela, como na primeira vez (a emissao nao vira compra); do BTG, ja relido, o app lembra a compra");
+    igual(sinc([doBTG()], depois).regraVelha, ["XP"], "... e se falhar de novo, a anotacao continua");
+    igual(linha(sinc([xVoltou], { cdbs: [daXP], venc: { regra: 2 } }), "x")[0][0], "2025-03-10", "(linha lida pela regra de hoje: a compra gravada vale)");
+    const vB = sinc([doBTG(), Object.assign(venc("vb", []), { conector: "BTG", dueDate: "2026-08-20T03:00:00.000Z" })], depois).historico;
+    igual([vB.faltam, vB.faltamDe, vB.faltamAte, vB.completoDesde, vB.horizonte], [2, "2026-05-04", "2026-08-20", "2026-09", "2026-03-02"],
+          "com a XP fora, o titulo do BTG que venceu sem a compra tambem conta: vale o pior das duas leituras");
+    igual(sinc([doBTG(), Object.assign(venc("vb", []), { conector: "BTG", dueDate: "2026-08-20T03:00:00.000Z" })],
+               { cdbs: [daXP], venc: { historico: Object.assign({}, hXP, { horizonte: null }) } }).historico.horizonte, "2026-08-20",
+          "... e o primeiro vencido que o Open Finance mostra, quando a leitura anterior nao tinha nenhum, e o de hoje");
+    igual(sinc([xVoltou, doBTG()], depois).historico.faltam, 0, "... e com todas respondendo, vale so a de hoje");
+  }
   const rm = V.rendimentoMensal([rg], { posicao: d("2026-09-19"), hoje: d("2026-09-19"), degraus: degC, irPresumido: 0.15 });
   perto(rm.meses.reduce((s, m) => s + m.bruto, 0), F2 - P2, "o vencido rende, somando os meses, exatamente resgate - aplicado", 1e-6);
   igual([rm.meses[0].mes, rm.meses[rm.meses.length - 1].mes, rm.meses.every(m => m.situacao === "passado")], ["2025-12", "2026-08", true],
