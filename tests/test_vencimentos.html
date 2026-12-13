@@ -581,6 +581,14 @@ function fim(){
   igual(resumoC(denovo({}, [emDois]).cdbs[0]), resumoC(emDois), "comprado em dois dias, e depois a movimentacao nao vem: custo e data seguem os certos");
   igual(resumoC(denovo({ movimentos: [lote(DB, 1)] }, [emDois]).cdbs[0]), resumoC(emDois), "... idem quando so a compra mais nova segue na janela");
   igual(resumoC(denovo({ movimentos: [] }, [emDois]).cdbs[0]), resumoC(emDois), "... e quando nenhuma segue");
+  igual(resumoC(denovo({}, [Object.assign({}, emDois, { data_aplicacao: null })]).cdbs[0]), resumoC(emDois),
+        "gravada sem data (a conta nao fechava): o custo certo fica do mesmo jeito, e a data sai dele");
+  // a lista da XP parou no meio (a pagina seguinte falhou): ela conta como quem nao respondeu, e o app mantem a
+  // posicao dela. O erro da conexao em si e outra coisa: a lista veio inteira, so que e a da ultima vez
+  const meia = V.lerPluggy({ itens: [{ conector: "XP", erro: "investimentos HTTP 500" }, { conector: "BTG", erro: "instabilidade" }],
+    investimentos: [Object.assign({}, INV, { id: "x1", conector: "XP" }), Object.assign({}, INV, { id: "b1", conector: "BTG" })] }, { hoje: d("2026-09-19") });
+  igual([meia.cdbs.map(c => c.externo_id), V.mantidosSemResposta([{ origem: "pluggy", instituicao: "XP", externo_id: "x2" }], meia).map(c => c.externo_id)],
+        [["b1"], ["x2"]], "lista pela metade nao troca a carteira da corretora");
   const c118 = { itens: [], investimentos: [Object.assign({}, INVC, { id: "est", conector: "XP" })] }, opC = { hoje: d("2026-09-19"), cdi: { degraus: degC, desde: "2025-10-06" } };
   const antes118 = V.lerPluggy(c118, opC).cdbs[0];
   c118.investimentos[0] = Object.assign({}, c118.investimentos[0], { movimentos: [] });
@@ -694,6 +702,9 @@ function fim(){
   perto(aoVencer(umaCota, vivo({ taxa: 0.12, valor_aplicado: P2, data_aplicacao: D1 })).resgatados[0].taxa, 0.15,
         "gravado com a taxa do papel e a compra inteira na janela: vale a conta pela emissao");
   perto(aoVencer(umaCota, vivo({ valor_aplicado: P2 / 2 })).resgatados[0].valor_aplicado, P2, "comprou mais depois da ultima leitura: vale a janela", 1e-9);
+  const jmG = aoVencer(umaCota, vivo({ taxa: 0.12, valor_aplicado: P2 / 1.008, data_aplicacao: D1, juros_mensais: true })).resgatados[0];
+  igual([jmG.juros_mensais, jmG.taxa, jmG.valor_aplicado], [true, 0.12, P2 / 1.008],
+        "quem paga juros todo mes foi comprado com o juro corrido no preco (ate 1% acima do principal): nao e compra nova, vale a gravada");
   // resgatado ANTES do vencimento: rende so ate sair
   const cedo = (movs, ant) => aoVencer(Object.assign(venc("resg", movs), { dueDate: "2028-08-17T03:00:00.000Z" }), ant);
   const CP = { tipo:"BUY", data: D1 + "T00:00:00.000Z", qtd: 1, pu: P2, valor: P2 }, VD = { tipo:"SELL", data: "2026-08-03T00:00:00.000Z", qtd: 1, valor: 1100 };

@@ -2235,18 +2235,19 @@ window.VENC = (function () {
   // CDI voltava a ser lido pelos 110% do papel, sem data (13/12/2026). So serve se o saldo de
   // hoje e o de antes mais o rendimento: quem comprou mais ou resgatou parte tem outra compra.
   function compraConhecida(inv, g) {
-    if (!g || !g.data_aplicacao || !(+g.valor_aplicado > 0) || g.indexador !== taxaPluggy(inv).indexador) return null;
+    if (!g || !(+g.valor_aplicado > 0) || g.indexador !== taxaPluggy(inv).indexador) return null;
     const pos = diaBrasilia(inv.date), n = pos && g.data_posicao ? du(dn(g.data_posicao), dn(pos)) : 0;
     const cresceu = +g.valor_bruto > 0 ? +inv.amount / +g.valor_bruto : 1;
     return cresceu < 0.98 || cresceu > 1.005 * Math.pow(1.25, n / 252) ? null : g;
   }
   // Onde a janela nao mostra a compra inteira, entra a conhecida, e a taxa e refeita pelo saldo
   // de hoje. Taxa igual a do papel: ela nao saiu da compra (feita em mais de um dia, nunca vista,
-  // com juros ou resgate no meio) -- fica a do papel, e da linha gravada vem o custo e a data.
+  // com juros ou resgate no meio) -- fica a do papel, e da linha gravada vem o custo e a data (ou
+  // so o custo, se ela nao tem data).
   function comCompraConhecida(inv, g) {
     const c = compraPluggy(inv);
     if (!g || (c && c.n && !c.emParte)) return inv;
-    if (!g.juros_mensais && Math.abs(+g.taxa - taxaPluggy(inv).taxa) < 1e-6)
+    if (!g.data_aplicacao || (!g.juros_mensais && Math.abs(+g.taxa - taxaPluggy(inv).taxa) < 1e-6))
       return Object.assign({}, inv, { amountOriginal: +g.valor_aplicado, movimentos: null });
     return Object.assign({}, inv, { movimentos: [{ tipo: "BUY", data: g.data_aplicacao, qtd: +inv.quantity || null, valor: +g.valor_aplicado }] });
   }
@@ -2379,7 +2380,7 @@ window.VENC = (function () {
     if (!T) return null;
     const naJanela = dias.length === 1 && !!dias[0] && P > 0 && dn(dias[0]) < dn(T), doPapel = g && Math.abs(+g.taxa - tx.taxa) < 1e-6;
     if (g && g.data_aplicacao && +g.valor_aplicado > 0 && (!naJanela || +g.valor_aplicado > P * 1.001 ||
-        (+g.valor_aplicado > P * 0.999 && (!doPapel || g.juros_mensais))))
+        (+g.valor_aplicado > P * 0.98 && (!doPapel || g.juros_mensais))))      // (ate 2%: o juro corrido no preco de quem paga todo mes)
       return { taxaDe: doPapel ? "aproximada" : "exata", cdb: Object.assign({}, g, { vencimento: T, resgate: T, data_posicao: T, saldo_liquido: 0 }) };
     if (!naJanela) return { falta: T };
     const d0 = dias[0], pu = +compras[0].pu, em = diaBrasilia(inv.issueDate);
@@ -2440,7 +2441,10 @@ window.VENC = (function () {
     const venceu = i => i.status === "TOTAL_WITHDRAWAL" ||
       (!(+i.balance > 0) && i.dueDate && isFinite(hoje) && dn(diaBrasilia(i.dueDate)) <= hoje);
     const conhecida = i => venceu(i) ? null : compraConhecida(i, gravadas[i.id]);
-    const investimentos = ((resp && resp.investimentos) || []).map(i => comCompraConhecida(i, conhecida(i)));
+    // lista que parou no meio (a pagina seguinte falhou) trocaria a carteira por um pedaco dela: a
+    // corretora conta como quem nao respondeu, e o app mantem a posicao anterior
+    const pelaMetade = new Set(((resp && resp.itens) || []).filter(i => /^investimentos HTTP/.test(i.erro || "")).map(i => i.conector));
+    const investimentos = ((resp && resp.investimentos) || []).filter(i => !pelaMetade.has(i.conector)).map(i => comCompraConhecida(i, conhecida(i)));
     const diaCerto = diasDoSaldo(investimentos);
     // CDI que parou ha mais de uma semana (o BC nao respondeu neste aparelho) e como nao ter CDI
     const cdi = opts && opts.cdi && !(opts.cdi.ate && isFinite(hoje) && du(dn(opts.cdi.ate), hoje) > 6) ? opts.cdi : null;
