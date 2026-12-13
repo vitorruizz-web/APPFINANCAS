@@ -127,6 +127,55 @@ function fim(){
   perto(V.cdiEm(cF, d("2026-11-04")), 0.1365, "cdiEm na vespera da R7", 1e-12);
   perto(V.cdiEm(cF, d("2026-11-05")), 0.134, "cdiEm no dia em que a R7 vigora", 1e-12);
   perto(V.cdiEm(cF, d("2026-09-16")), 0.139, "cdiEm num dia passado = o CDI que valeu", 1e-12);
+  // ------------------------------------------ o CDI passado que vem no app
+  const B = V.CDI_BASE, bp = B.pontos;
+  ok(bp[0][0] === B.de && bp[bp.length - 1][0] <= B.ate && V.ehUtil(d(B.ate)) &&
+     bp.every((x, i) => V.ehUtil(d(x[0])) && x[1] > 2 && x[1] < 20 && (i === 0 || (x[0] > bp[i - 1][0] && x[1] !== bp[i - 1][1]))),
+     "CDI_BASE: em ordem, so os dias uteis em que o CDI mudou, do comeco ao fim declarados");
+  igual(["2023-07-31", "2024-06-03", "2025-06-19", "2025-06-20", "2026-09-16", "2026-12-10"].map(x =>
+        +(V.cdiEm(V.curvaCDI({ historico: bp.map(p => ({ dia: p[0], cdi: p[1] })) }, "hoje", d("2026-12-13")), d(x)) * 100).toFixed(2)),
+        [13.65, 10.4, 14.65, 14.9, 13.9, 13.65], "... com o CDI de dias conhecidos (Selic menos 0,10)");
+
+  // ------------------------------------------ taxas do BC sem buraco
+  // Um pedido por vez, em pedacos de ate um ano; so o trecho CONTINUO conta como coberto.
+  const PT = V.pedacosTaxa, JT = V.juntarTaxa, H0 = d("2026-12-11");
+  if (ok(typeof PT === "function" && typeof JT === "function", "VENC.pedacosTaxa e VENC.juntarTaxa existem")){
+    const p0 = PT([H0 - 60, H0 - 5], H0 - 800, H0), t0 = [[H0 - 60, H0 - 5]].concat(p0.passado);
+    igual([p0.ponta, p0.passado.length, p0.passado[2][0] - (H0 - 800)], [[[H0 - 15, H0]], 3, 0],
+          "a ponta volta 10 dias e vai ate hoje; o passado vem em pedacos ate o comeco pedido");
+    ok(p0.passado.every((x, i) => x[0] <= x[1] && x[1] - x[0] <= 365 && x[1] === t0[i][0] - 1),
+       "... do mais novo ao mais velho, encostados (sem buraco nem sobra)");
+    igual(PT([H0 - 900, H0 - 3], H0 - 800, H0), { ponta: [[H0 - 13, H0]], passado: [] }, "tudo coberto: so os ultimos dias");
+    igual(PT([H0 - 100, H0], H0 - 300, H0), { ponta: [[H0 - 10, H0]], passado: [[H0 - 300, H0 - 101]] },
+          "falta o passado: a ponta e, depois, ele");
+    igual(PT([H0 - 4, H0 - 2], H0 - 4, H0).ponta, [[H0 - 4, H0]], "trecho coberto curtinho: a ponta nao volta alem dele");
+    const p1 = PT([H0 - 900, H0 - 500], H0 - 800, H0).ponta;
+    ok(p1[0][0] === H0 - 510 && p1[p1.length - 1][1] === H0 && p1.every((x, i) => i === 0 || x[0] === p1[i - 1][1] + 1),
+       "app fechado por mais de um ano: a ponta cresce do mais velho para o mais novo (parar no meio nao deixa buraco)");
+    // serie INVENTADA de 800 dias com tres mudancas; juntada aos pedacos tem de dar a mesma curva
+    const TUDO = [];
+    for (let x = H0 - 800; x < H0; x++) if (V.ehUtil(x)) TUDO.push({ dia: V.iso(x),
+      cdi: x < d("2025-03-20") ? 13.1 : x < d("2026-03-19") ? 14.8 : x < d("2026-08-06") ? 14.3 : 13.8 });
+    const doPedaco = p => TUDO.filter(x => d(x.dia) >= p[0] && d(x.dia) <= p[1]);
+    let sj = doPedaco(t0[0]), cj = t0[0];
+    for (const p of p0.ponta.concat(p0.passado)){ const r = JT(sj, cj, p, doPedaco(p)); sj = r.serie; cj = r.cob; }
+    igual(cj, [H0 - 800, H0], "os pedacos juntos cobrem o intervalo todo");
+    igual(ver(V.curvaCDI({ historico: sj }, "hoje", H0)), ver(V.curvaCDI({ historico: TUDO }, "hoje", H0)),
+          "... e dao a mesma curva da serie inteira");
+    ok(sj.length === 5 && sj[4].dia === TUDO[TUDO.length - 1].dia, "guarda so os dias em que o CDI muda, mais o ultimo");
+    // o pedaco do meio falhou: o mais velho nao cola (era assim que um ano sumia do meio do historico)
+    const b1 = doPedaco(t0[0]), a2 = JT(b1, t0[0], t0[2], doPedaco(t0[2]));
+    igual([a2.cob, a2.serie], [t0[0], b1], "pedaco que nao encosta no que ja ha fica de fora: nunca ha buraco no meio");
+    // dias depois: a ponta nova troca os ultimos dias, e o passado continua
+    const H1 = d("2026-12-18"), a3 = JT(sj, cj, [H0 - 10, H1], [{ dia: V.iso(H0 - 10), cdi: 13.8 },
+      { dia: "2026-12-10", cdi: 13.55 }, { dia: "2026-12-17", cdi: 13.55 }]);
+    const em3 = dia => +V.cdiEm(V.curvaCDI({ historico: a3.serie }, "hoje", H1), d(dia)).toFixed(6);
+    igual([a3.cob, em3("2026-12-09"), em3("2026-12-10"), em3("2025-06-02")], [[H0 - 800, H1], 0.138, 0.1355, 0.148],
+          "a ponta nova vale e o passado continua");
+    igual(JT(sj, cj, [H0 - 2, H0 + 1], []), { serie: sj, cob: [H0 - 800, H0 + 1] },
+          "pedaco sem dia util: nada do que havia se perde e a cobertura anda");
+  }
+
 
   // ------------------------------------------ projecao pre e pos (Task 2)
   const ctx = (extra) => Object.assign({ posicao: d("2026-09-21"), hoje: d("2026-09-21"),

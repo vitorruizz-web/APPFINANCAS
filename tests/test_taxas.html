@@ -1,0 +1,161 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>teste da busca das taxas</title>
+<style>body{font:13px ui-monospace,Consolas,monospace;background:#111;color:#ddd;padding:16px}
+pre{white-space:pre-wrap}</style>
+<pre id="out">rodando...</pre>
+<script>
+// Testes do bloco <taxas> do index.html (a busca no Banco Central) com um BC DE MENTIRA:
+// o fetch e trocado, nada sai para a rede. Taxas inventadas.
+const log = []; let falhas = 0;
+function ok(cond, msg){ log.push((cond ? "PASS  " : "FALHA ") + msg); if (!cond) falhas++; return cond; }
+function igual(a, b, msg){
+  const ja = JSON.stringify(a), jb = JSON.stringify(b);
+  ok(ja === jb, msg + (ja === jb ? "" : " (obtido " + ja + ", esperado " + jb + ")"));
+}
+function fim(){
+  document.getElementById("out").textContent = log.join("\n") +
+    "\n\n=== " + (falhas === 0 ? "TUDO PASSOU" : falhas + " FALHA(S)") + " === (" + log.length + " asserções)";
+}
+
+(async () => {
+  const html = await (await fetch("../index.html?v=" + Date.now())).text();
+  const bloco = n => { const m = html.match(new RegExp("\\/\\*<" + n + ">\\*\\/([\\s\\S]*?)\\/\\*<\\/" + n + ">\\*\\/"));
+    ok(!!m, "bloco <" + n + "> encontrado no index.html"); return m && m[1]; };
+  const codV = bloco("vencimentos"), codT = bloco("taxas");
+  if (!codV || !codT) return fim();
+  (0, eval)(codV);
+  const REAL = window.VENC, d = REAL.dn, HOJE = "2026-12-11", H = d(HOJE);
+  // a base que vem no app, aqui com CDI inventado: de 02/01/2024 a 10/07/2026
+  const V = Object.assign({}, REAL, { CDI_BASE: { de: "2024-01-02", ate: "2026-07-10",
+    pontos: [["2024-01-02", 12.4], ["2025-03-20", 14.2], ["2025-08-07", 14.8], ["2026-03-19", 14.1]] } });
+  const cdiReal = x => x < d("2025-03-20") ? 12.4 : x < d("2025-08-07") ? 14.2 : x < d("2026-03-19") ? 14.8 : x < d("2026-08-06") ? 14.1 : 13.8;
+  const br = x => V.dataBR(V.iso(x)), isoBR = s => d(s.slice(6) + "-" + s.slice(3, 5) + "-" + s.slice(0, 2));
+
+  // monta o bloco com um BC de mentira. falha(n, de, ate, vez) -> true derruba aquele pedido
+  function montar(cache, falha, opc){
+    opc = opc || {};
+    const guardado = { fin_taxas_bcb: cache ? JSON.stringify(cache) : null }, pedidos = [];
+    let vivos = 0, maisVivos = 0, redesenhos = 0;
+    const vezes = {};
+    const fetchFalso = async url => {
+      const m = /bcdata\.sgs\.(\d+)\/dados\?formato=json&dataInicial=([\d/]+)&dataFinal=([\d/]+)$/.exec(url);
+      if (!m){                                                        // Focus (outro servidor)
+        if (opc.semFocus) throw new Error("fora do ar");
+        return new Response(JSON.stringify({ value: /Anuais/.test(url)
+          ? [{ Data: "2026-12-04", DataReferencia: "2027", Mediana: 12.5 }]
+          : [{ Data: "2026-12-04", Reuniao: "R1/2027", Mediana: 13.25 }] }));
+      }
+      const n = +m[1], de = isoBR(m[2]), ate = isoBR(m[3]), k = n + ":" + de + ":" + ate;
+      vezes[k] = (vezes[k] || 0) + 1;
+      pedidos.push([n, de - H, ate - H]);
+      vivos++; maisVivos = Math.max(maisVivos, vivos);
+      await Promise.resolve(); await Promise.resolve();
+      vivos--;
+      const r = falha && falha(n, de - H, ate - H, vezes[k]);
+      if (r === true) throw new Error("derrubado");
+      const l = [];
+      if (n === 4389) for (let x = de; x <= Math.min(ate, H - 1); x++) if (V.ehUtil(x)) l.push({ data: br(x), valor: String(cdiReal(x)) });
+      if (n === 432) for (let x = de; x <= Math.min(ate, H + 40); x++) l.push({ data: br(x), valor: "13.90" });
+      if (n === 433) l.push({ data: "01/09/2026", valor: "0.41" }, { data: "01/10/2026", valor: "0.10" }, { data: "01/11/2026", valor: "0.30" });
+      if (!l.length) return new Response('{"erro":"Value(s) not found"}', { status: 404 });
+      return new Response(JSON.stringify(r === "metade" ? l.slice(0, Math.floor(l.length / 2)) : l));
+    };
+    const app = new Function("VENC", "hojeISO", "inicioHistorico", "fetch", "localStorage", "setTimeout", "render", "aba",
+      "let agendaCache = 1;\n" + codT + "\nreturn { buscarTaxas, cdiDesde, taxasEmDia, ver: () => taxas };")(
+      V, () => HOJE, () => opc.inicio || "2026-06-01", fetchFalso,
+      { getItem: k => guardado[k] || null, setItem: (k, v) => { guardado[k] = v; } },
+      (f, ms) => setTimeout(f, ms === 10000 ? 1e6 : 0), () => { redesenhos++; }, "resumo");
+    return Object.assign(app, { pedidos: pedidos, juntos: () => maisVivos, redesenhos: () => redesenhos,
+      gravado: () => JSON.parse(guardado.fin_taxas_bcb || "null") });
+  }
+  const curvaCerta = (tx, deDias) => {           // o CDI de cada dia util coberto e o que valeu?
+    const c = V.curvaCDI(tx, "hoje", H);
+    for (let x = H - deDias; x < H; x++) if (V.ehUtil(x) && Math.abs(V.cdiEm(c, x) * 100 - cdiReal(x)) > 1e-9) return V.iso(x);
+    return true;
+  };
+
+  // ------------------------------------------------------------ primeira busca
+  const desdeBase = H - d("2024-01-02");
+  let a = montar(null);
+  igual([a.cdiDesde(), a.ver().cobCDI[1], a.ver().cdi, a.ver().buscado], ["2024-01-02", "2026-07-10", 14.1, null],
+        "aparelho novo: o CDI passado ja vem no app, e as taxas do dia ainda estao por buscar");
+  await a.buscarTaxas(false);
+  igual(a.pedidos.map(p => [p[0], p[1]]), [[4389, d("2026-06-30") - H], [432, -120], [433, -400]],
+        "a fila: CDI do fim da base ate hoje, Selic e IPCA");
+  igual(a.juntos(), 1, "UM pedido de cada vez ao Banco Central (juntos ele derruba parte deles)");
+  igual([a.cdiDesde(), a.ver().cobCDI[1]], ["2024-01-02", HOJE], "historico inteiro, do comeco da base ate hoje");
+  igual(curvaCerta(a.ver(), desdeBase), true, "o CDI de cada dia util e o que valeu");
+  igual([a.ver().cdi, a.ver().cdiData, a.ver().selic, a.ver().metaAte], [13.8, "2026-12-10", 13.9, V.iso(H + 40)],
+        "CDI e Selic atuais, e ate quando a Selic ja esta decidida");
+  igual(a.ver().ipca, [{ mes: "2026-09", v: 0.41 }, { mes: "2026-10", v: 0.1 }, { mes: "2026-11", v: 0.3 }], "IPCA de cada mes");
+  ok(a.ver().focus.anuais[0].v === 12.5 && a.ver().focus.reunioes[0].r === "R1/2027", "Focus junto");
+  igual(a.gravado(), a.ver(), "tudo guardado no aparelho");
+  const n1 = a.pedidos.length;
+  await a.buscarTaxas(false);
+  igual(a.pedidos.length, n1, "dentro das 6 h e com o historico inteiro: nao pede nada");
+  await a.buscarTaxas(true);
+  igual(a.pedidos.slice(n1).map(p => [p[0], p[1]]), [[4389, -10], [432, -120], [433, -400]],
+        "Atualizar: so os ultimos dias; o passado ja esta guardado");
+
+  // ------------------------------------------------------------ cache antigo, com um ano faltando
+  const velho = { historico: [{ dia: "2024-09-02", cdi: 12.4 }, { dia: "2025-02-19", cdi: 12.4 }, { dia: "2026-02-20", cdi: 14.8 },
+    { dia: "2026-12-10", cdi: 13.8 }], meta: [{ dia: HOJE, selic: 13.9 }], cdi: 13.8, selic: 13.9,
+    desde: "2023-01-01", historicoDesde: "2023-01-02", buscado: new Date().toISOString() };
+  a = montar(velho);
+  igual([V.cdiEm(V.curvaCDI(a.ver(), "hoje", H), d("2025-06-02")) * 100, a.ver().selic], [14.2, 13.9],
+        "cache de antes (pode ter um ano faltando no meio): o historico vira o do app na hora; a Selic guardada segue");
+  await a.buscarTaxas(false);
+  igual([a.cdiDesde(), curvaCerta(a.ver(), desdeBase)], ["2024-01-02", true], "... e a ponta e buscada, mesmo dentro das 6 h");
+
+  // ------------------------------------------------------------ titulo mais velho que a base
+  const ANTIGO = { inicio: "2021-02-10" }, cdiVelho = d("2021-01-31") - H;
+  a = montar(null, null, ANTIGO);
+  await a.buscarTaxas(false);
+  igual([a.pedidos.map(p => p[0]), a.cdiDesde()], [[4389, 432, 433, 4389, 4389, 4389], "2021-01-31"],
+        "titulo de antes da base: o que falta vem depois das taxas do dia, do mais novo ao mais velho");
+  a = montar(null, (n, de, ate) => n === 4389 && de === cdiVelho, ANTIGO);          // o pedaco mais velho nunca vem
+  await a.buscarTaxas(false);
+  igual([a.cdiDesde(), a.pedidos.filter(p => p[1] === cdiVelho).length], ["2021-12-31", 3],
+        "faltou o mais velho: vale so o trecho inteiro (cada pedido tem tres tentativas)");
+  a = montar(null, (n, de, ate) => n === 4389 && de === d("2021-12-31") - H, ANTIGO);   // o do MEIO nunca vem
+  await a.buscarTaxas(false);
+  igual([a.cdiDesde(), a.pedidos.filter(p => p[1] === cdiVelho).length], ["2023-01-01", 0],
+        "faltou o do meio: para ali, e o mais velho nem e pedido (nunca ha buraco)");
+
+  // ------------------------------------------------------------ falhas
+  a = montar(null, (n, de, ate, vez) => vez < 3);                           // tudo falha duas vezes
+  await a.buscarTaxas(false);
+  igual([a.ver().cobCDI[1], curvaCerta(a.ver(), desdeBase), !!a.ver().buscado], [HOJE, true, true], "falhou duas vezes, veio na terceira");
+  a = montar(null, n => n === 4389 ? "metade" : false);
+  await a.buscarTaxas(false);
+  igual([a.ver().cobCDI[1], a.ver().buscado], ["2026-07-10", null], "resposta pela metade nao conta como coberta");
+
+  // ------------------------------------------------------------ Banco Central fora do ar
+  const bom = montar(null); await bom.buscarTaxas(false);
+  const antes = Object.assign({}, bom.ver(), { buscado: "2026-12-01T10:00:00.000Z" });
+  a = montar(antes, n => true, { semFocus: true });
+  let erro = null;
+  await a.buscarTaxas(false).catch(e => { erro = e.message; });
+  igual([erro, a.ver(), a.pedidos.length], ["o Banco Central não respondeu", antes, 3],
+        "fora do ar: avisa, nao insiste na fila toda e o que havia continua inteiro");
+  a = montar(antes, n => true);
+  await a.buscarTaxas(false);
+  igual([a.ver().buscado, a.ver().cobCDI, a.ver().focus.anuais[0].v], [antes.buscado, antes.cobCDI, 12.5],
+        "so o Focus chegou: vale, sem dizer que o CDI esta em dia");
+
+  // ------------------------------------------------------------ quem espera
+  a = montar(null);
+  const [x, y] = await Promise.all([a.buscarTaxas(false), a.buscarTaxas(false)]);
+  ok(x === y && x.cobCDI && a.pedidos.length === 3, "duas telas pedindo ao mesmo tempo: uma busca so, e as duas esperam por ela");
+  a = montar(null);
+  a.taxasEmDia(() => true); a.taxasEmDia(() => true); a.taxasEmDia(() => true);
+  await a.buscarTaxas(false); await new Promise(r => setTimeout(r, 0));
+  igual(a.redesenhos(), 1, "a tela redesenha uma vez quando as taxas chegam, por mais que peca");
+  a = montar(null);
+  a.taxasEmDia(() => true); a.taxasEmDia(() => false);
+  await a.buscarTaxas(false); await new Promise(r => setTimeout(r, 0));
+  igual(a.redesenhos(), 0, "saiu para uma tela que nao usa taxas: nao redesenha");
+  fim();
+})().catch(e => { ok(false, "excecao: " + (e && e.stack || e)); fim(); });
+</script>

@@ -1349,6 +1349,36 @@ window.VENC = (function () {
     const m = /^R([1-8])\/(\d{4})$/.exec(String(r).trim());
     return m ? dn(m[2] + "-" + COPOM[+m[1] - 1]) : null;
   }
+  // ---- historico do CDI sem buraco
+  // O CDI que ja valeu nao muda: vem no app (SGS 4389, conferido em 13/12/2026 -- os dias em
+  // que mudou), e o BC so precisa mandar os dias depois de `ate`. Sem isso, cada aparelho novo
+  // dependia de o BC entregar anos de serie, e ele fica fora do ar com frequencia.
+  const CDI_BASE = { de: "2023-01-02", ate: "2026-12-10", pontos: [
+    ["2023-01-02", 13.65], ["2023-08-03", 13.15], ["2023-09-21", 12.65], ["2023-11-03", 12.15], ["2023-12-14", 11.65],
+    ["2024-02-01", 11.15], ["2024-03-21", 10.65], ["2024-05-09", 10.4], ["2024-09-19", 10.65], ["2024-11-07", 11.15],
+    ["2024-12-12", 12.15], ["2025-01-30", 13.15], ["2025-03-20", 14.15], ["2025-05-08", 14.65], ["2025-06-20", 14.9],
+    ["2026-03-19", 14.65], ["2026-04-30", 14.4], ["2026-06-18", 14.15], ["2026-08-06", 13.9], ["2026-09-17", 13.65]] };
+  // O resto vem em pedacos de ate um ano, um de cada vez, e so o trecho CONTINUO conta como
+  // coberto: cob = [de, ate] em numero de dia.
+  //   ponta:   do fim do trecho (menos 10 dias, o que o BC publica depois) ate hoje, em ordem;
+  //   passado: do comeco do trecho para tras, do mais novo ao mais velho.
+  // Cada pedaco encosta no anterior: parar em qualquer ponto nao deixa ano faltando no meio.
+  function pedacosTaxa(cob, de, hoje) {
+    const ponta = [], passado = [], ANO = 366;
+    for (let a = Math.max(cob[0], cob[1] - 10); a <= hoje; a += ANO) ponta.push([a, Math.min(hoje, a + ANO - 1)]);
+    for (let b = cob[0] - 1; b >= de; b -= ANO) passado.push([Math.max(de, b - ANO + 1), b]);
+    return { ponta, passado };
+  }
+  // so os dias em que o valor muda, mais o ultimo (que diz ate onde a serie vai)
+  const mudancas = (l, campo) => l.filter((x, i) => i === 0 || i === l.length - 1 || x[campo] !== l[i - 1][campo]);
+  // junta um pedaco [{dia, cdi}] ao historico; o que nao encosta no trecho coberto fica de fora
+  function juntarTaxa(serie, cob, pedaco, novos) {
+    if (pedaco[0] > cob[1] + 1 || pedaco[1] < cob[0] - 1) return { serie, cob };
+    const porDia = {};
+    for (const x of serie.concat(novos)) porDia[x.dia] = +x.cdi;
+    return { serie: mudancas(Object.keys(porDia).sort().map(dia => ({ dia, cdi: porDia[dia] })), "cdi"),
+             cob: [Math.min(cob[0], pedaco[0]), Math.max(cob[1], pedaco[1])] };
+  }
   // taxas = { historico: [{dia, cdi}]   CDI publicado pelo BC (SGS 4389), % a.a., dia util
   //           meta: [{dia, selic}]      Selic meta (SGS 432), preenchida ate o dia da proxima reuniao
   //           selic, cdi                atuais, % a.a. (quando nao ha serie)
@@ -2520,7 +2550,7 @@ window.VENC = (function () {
            mantidosSemResposta,
            diaBrasilia, taxaPluggy, dePluggy, lerPluggy, rendimentoMensal, taxaMedia, problemasConexao,
            FGC, CONGLOMERADOS, chaveEmissor, raizEmissor, nomeEmissor, cobertoFGC, grupoEmissor, porInstituicao,
-           dataReuniao, curvaCDI, cdiEm, fator, projetar, datasCupom, agenda,
+           dataReuniao, CDI_BASE, pedacosTaxa, juntarTaxa, mudancas, curvaCDI, cdiEm, fator, projetar, datasCupom, agenda,
            norm, numBR, parseData, parseTaxa, emissor, mapearColunas, ler, lerAbas };
 })();
 /*</vencimentos>*/
@@ -5438,89 +5468,134 @@ async function gravarPosicao(cdbs, pos){
 }
 
 // ---------------------------------------------------------------- taxas do BC
-// CDI publicado (SGS 4389) e Selic meta (SGS 432) desde a data da posicao, mais
-// as medianas do Focus. Dado publico: cache NO APARELHO, nao no banco. Cada
-// fonte vale por si -- o Focus fora do ar nao apaga a Selic que chegou.
+/*<taxas>*/
+// Testado em tests/test_taxas.html, com um Banco Central de mentira.
+// CDI publicado (SGS 4389), Selic meta (SGS 432) e IPCA do mes (SGS 433), mais as
+// medianas do Focus. Dado publico: cache NO APARELHO, nao no banco. Cada fonte vale por
+// si -- o Focus fora do ar nao apaga a Selic que chegou.
 let taxas = null;
 try { taxas = JSON.parse(localStorage.getItem("fin_taxas_bcb") || "null"); } catch (e){}
+// cobCDI = [de, ate]: o trecho em que o historico do CDI esta inteiro. Aparelho novo, ou cache
+// de antes de 13/12/2026 (podia ter um ano faltando no meio): parte do historico que vem no app.
+if (!taxas || !taxas.cobCDI){
+  const b = VENC.CDI_BASE, u = b.pontos[b.pontos.length - 1];
+  taxas = Object.assign({}, taxas, { historico: b.pontos.concat([[b.ate, u[1]]]).map(x => ({ dia: x[0], cdi: x[1] })),
+    cobCDI: [b.de, b.ate], cdi: u[1], cdiData: b.ate, buscado: null });
+}
+const cdiDesde = () => taxas.cobCDI[0];
 let buscandoTaxas = null, taxasTentouEm = 0;
 const TAXAS_VALIDADE = 6 * 3600 * 1000;
+const SGS = "https://api.bcb.gov.br/dados/serie/bcdata.sgs.";
 const OLINDA = "https://olinda.bcb.gov.br/olinda/servico/Expectativas/versao/v1/odata/";
 const isoDeBR = s => s.slice(6, 10) + "-" + s.slice(3, 5) + "-" + s.slice(0, 2);
-// so os pontos em que o valor muda, mais o ultimo dia (que diz ate onde a serie vai)
-const mudancas = (l, campo) => l.filter((x, i) => i === 0 || i === l.length - 1 || x[campo] !== l[i - 1][campo]);
+// Um pedido ao BC. Parte dos servidores dele trava 20 s e devolve erro enquanto os outros
+// respondem em menos de 1 s (medido em 13/12/2026): vale mais desistir em 10 s e pedir de
+// novo do que esperar. [] = nao ha dado no intervalo; null = falhou nas tres tentativas.
+async function pedirBC(url){
+  for (let t = 1; ; t++){
+    const c = new AbortController(), prazo = setTimeout(() => c.abort(), 10000);
+    try {
+      const r = await fetch(url, { cache:"no-store", signal: c.signal });
+      if (r.status === 404) return [];
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return await r.json();
+    } catch (e){ if (t === 3) return null; }
+    finally { clearTimeout(prazo); }
+    await new Promise(ok => setTimeout(ok, 1500));
+  }
+}
+async function serieBC(n, de, ate){
+  const br = d => VENC.dataBR(VENC.iso(d));
+  const r = await pedirBC(SGS + n + "/dados?formato=json&dataInicial=" + br(de) + "&dataFinal=" + br(ate));
+  return !Array.isArray(r) ? null : r.filter(x => x && x.data && String(x.valor).trim() && isFinite(+x.valor))
+    .map(x => ({ dia: isoDeBR(x.data), v: +x.valor })).sort((p, q) => p.dia < q.dia ? -1 : 1);
+}
 function buscarTaxas(forcar){
+  if (buscandoTaxas) return buscandoTaxas;      // ja a caminho: quem chegou agora espera a mesma busca
   // pelo menos 2 anos de CDI: a data de compra de quem comprou antes da janela do Open
   // Finance sai de tras para a frente pelo CDI que valeu (VENC.lerPluggy)
   const hoje = VENC.dn(hojeISO()), inicio = Math.min(VENC.dn(inicioHistorico()), hoje - 800) - 10;
-  const idade = taxas && taxas.buscado ? Date.now() - Date.parse(taxas.buscado) : Infinity;
-  const cobre = !!(taxas && taxas.desde && VENC.dn(taxas.desde) <= inicio);
+  const idade = taxas.buscado ? Date.now() - Date.parse(taxas.buscado) : Infinity;
+  const cobre = VENC.dn(cdiDesde()) <= inicio;
   if (!forcar && idade < TAXAS_VALIDADE && cobre) return Promise.resolve(taxas);
   // uma tentativa a cada 5 min no maximo: com o BC fora do ar, cada redesenho
-  // dispararia quatro requisicoes
+  // dispararia a fila inteira
   if (!forcar && Date.now() - taxasTentouEm < 5 * 60 * 1000) return Promise.resolve(taxas);
-  if (buscandoTaxas) return buscandoTaxas;
   taxasTentouEm = Date.now();
-  const br = d => VENC.dataBR(VENC.iso(d));
-  // O BC fica lento e derruba intervalo longo (visto em 19/09/2026: 2 anos de CDI de uma
-  // vez caiu depois de 19 s). Cada pedido tem prazo de 25 s -- sem prazo, um pedido
-  // pendurado prendia a busca para sempre -- e a serie vem em pedacos de um ano: o que
-  // chegar vale, e o resto fica para a proxima tentativa.
-  const j = u => {
-    const c = new AbortController(), prazo = setTimeout(() => c.abort(), 25000);
-    return fetch(u, { cache:"no-store", signal: c.signal })
-      .then(r => { if (r.status === 404) return []; if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
-      .finally(() => clearTimeout(prazo));
-  };
-  const serie = (n, de, ate) => {
-    const partes = [];
-    for (let a = de; a <= ate; a += 366)
-      partes.push(j("https://api.bcb.gov.br/dados/serie/bcdata.sgs." + n + "/dados?formato=json&dataInicial=" +
-                    br(a) + "&dataFinal=" + br(Math.min(ate, a + 365))));
-    return Promise.allSettled(partes).then(rs => {
-      const vistos = {}, dados = [];
-      for (const r of rs) if (r.status === "fulfilled" && Array.isArray(r.value))
-        for (const x of r.value) if (x && x.data && !vistos[x.data]){ vistos[x.data] = 1; dados.push(x); }
-      dados.sort((p, q) => isoDeBR(p.data) < isoDeBR(q.data) ? -1 : 1);
-      return { dados: dados, completo: rs.every(r => r.status === "fulfilled") };
-    });
-  };
-  buscandoTaxas = Promise.all([
-    serie(4389, inicio, hoje), serie(432, inicio, hoje + 200),
-    j(OLINDA + "ExpectativasMercadoSelic?$top=60&$orderby=Data%20desc&$filter=baseCalculo%20eq%200" +
-      "&$select=Data,Reuniao,Mediana&$format=json").catch(() => null),
-    j(OLINDA + "ExpectativasMercadoAnuais?$top=40&$orderby=Data%20desc&$filter=Indicador%20eq%20'Selic'%20and%20baseCalculo%20eq%200" +
-      "&$select=Data,DataReferencia,Mediana&$format=json").catch(() => null),
-  ]).then(([c, s, fr, fa]) => {
-    const odata = v => v && Array.isArray(v.value) && v.value.length ? v.value : null;
-    const novo = Object.assign({}, taxas || {});
+  buscandoTaxas = (async () => {
+    const novo = Object.assign({}, taxas);
     let chegou = false;
-    const cv = c.dados.length ? c.dados : null, sv = s.dados.length ? s.dados : null, rv = odata(fr), av = odata(fa);
-    if (cv){
-      novo.historico = mudancas(cv.map(x => ({ dia: isoDeBR(x.data), cdi: +x.valor })), "cdi");
-      novo.cdi = +cv[cv.length - 1].valor; novo.cdiData = isoDeBR(cv[cv.length - 1].data); chegou = true;
-    }
-    if (sv){
-      novo.meta = mudancas(sv.map(x => ({ dia: isoDeBR(x.data), selic: +x.valor })), "selic");
-      novo.selic = +sv[sv.length - 1].valor; novo.metaAte = isoDeBR(sv[sv.length - 1].data); chegou = true;
-    }
+    const guardar = () => {
+      chegou = true; taxas = Object.assign({}, novo);
+      try { localStorage.setItem("fin_taxas_bcb", JSON.stringify(taxas)); } catch (e){}
+    };
+    // o Focus e de outro servidor: vai junto com a fila do BC
+    const focus = Promise.all([
+      pedirBC(OLINDA + "ExpectativasMercadoSelic?$top=60&$orderby=Data%20desc&$filter=baseCalculo%20eq%200" +
+        "&$select=Data,Reuniao,Mediana&$format=json"),
+      pedirBC(OLINDA + "ExpectativasMercadoAnuais?$top=40&$orderby=Data%20desc&$filter=Indicador%20eq%20'Selic'%20and%20baseCalculo%20eq%200" +
+        "&$select=Data,DataReferencia,Mediana&$format=json"),
+    ]);
+    // A fila do BC: UM pedido de cada vez. Juntos ele derruba parte deles -- foi assim que o
+    // CDI de 2025 inteiro sumiu do meio do historico (13/12/2026) e distorceu taxas. Falhou,
+    // para ali: o que ja chegou vale, e a proxima busca continua de onde parou.
+    let serie = novo.historico, cob = novo.cobCDI.map(VENC.dn);
+    const pedacos = VENC.pedacosTaxa(cob, inicio, hoje);
+    const cdi = p => async () => {
+      const l = await serieBC(4389, p[0], p[1]);
+      // pedaco longo que veio vazio ou pela metade nao conta como coberto
+      if (!l || (p[1] - p[0] > 15 && !(l.length && VENC.dn(l[0].dia) <= p[0] + 15 &&
+          VENC.dn(l[l.length - 1].dia) >= p[1] - 15))) return false;
+      const r = VENC.juntarTaxa(serie, cob, p, l.map(x => ({ dia: x.dia, cdi: x.v })));
+      serie = r.serie; cob = r.cob;
+      novo.historico = serie; novo.cobCDI = cob.map(VENC.iso);
+      const u = serie[serie.length - 1];
+      if (u){ novo.cdi = u.cdi; novo.cdiData = u.dia; }
+      guardar();
+      return true;
+    };
+    const selic = async () => {       // a meta vigente e a ja decidida (a serie vai ate a proxima reuniao)
+      const l = await serieBC(432, hoje - 120, hoje + 200);
+      if (!l || !l.length) return false;
+      novo.meta = VENC.mudancas(l.map(x => ({ dia: x.dia, selic: x.v })), "selic");
+      novo.selic = l[l.length - 1].v; novo.metaAte = l[l.length - 1].dia;
+      novo.buscado = new Date().toISOString();                     // CDI de hoje e Selic em dia
+      guardar();
+      return true;
+    };
+    const ipca = async () => {
+      const l = await serieBC(433, hoje - 400, hoje);
+      if (!l) return false;
+      if (l.length){ novo.ipca = l.map(x => ({ mes: x.dia.slice(0, 7), v: x.v })); guardar(); }
+      return true;
+    };
+    for (const passo of pedacos.ponta.map(cdi).concat(selic, ipca, pedacos.passado.map(cdi)))
+      if (!(await passo())) break;
+    const [fr, fa] = await focus;
+    const odata = v => v && Array.isArray(v.value) && v.value.length ? v.value : null, rv = odata(fr), av = odata(fa);
     if (rv || av){
       const f = {};
       if (rv){ f.data = rv[0].Data; f.reunioes = rv.filter(x => x.Data === rv[0].Data).map(x => ({ r: x.Reuniao, v: +x.Mediana })); }
       if (av){ f.data = f.data || av[0].Data; f.anuais = av.filter(x => x.Data === av[0].Data).map(x => ({ ano: +x.DataReferencia, v: +x.Mediana })); }
-      novo.focus = f; chegou = true;
+      novo.focus = f; guardar();
     }
     if (!chegou) throw new Error("o Banco Central não respondeu");
-    // so da a janela por coberta se TODOS os pedacos chegaram; senao, tenta de novo depois
-    if (cv && sv && c.completo && s.completo) novo.desde = VENC.iso(inicio);
-    if (cv) novo.historicoDesde = isoDeBR(cv[0].data);
-    novo.buscado = new Date().toISOString();
-    taxas = novo;
-    try { localStorage.setItem("fin_taxas_bcb", JSON.stringify(taxas)); } catch (e){}
     return taxas;
-  }).finally(() => { buscandoTaxas = null; });
+  })().finally(() => { buscandoTaxas = null; });
   return buscandoTaxas;
 }
+// Taxa velha ou faltando: busca em segundo plano e redesenha UMA vez quando chegar, se a tela
+// que pediu ainda estiver aberta (naTela). Redesenhar no meio da espera nao acumula pedidos.
+let telaDasTaxas = null;
+function taxasEmDia(naTela){
+  const esperando = telaDasTaxas;
+  telaDasTaxas = naTela;
+  if (esperando) return;
+  const antes = taxas;
+  buscarTaxas(false).then(t => { if (t !== antes && telaDasTaxas()){ agendaCache = null; render(); } })
+    .catch(() => {}).finally(() => { telaDasTaxas = null; });
+}
+/*</taxas>*/
 
 // ---------------------------------------------------------------- contexto
 const prefVenc = () => Object.assign({ curva:"focus", ir:0.15, selicManual:null }, estado.settings.venc || {});
@@ -5644,7 +5719,7 @@ function sincronizarPluggy(manual){
       try { await buscarTaxas(); } catch (e){}
       const deg = ctxVenc().degraus;
       const lido = VENC.lerPluggy(resp, { hoje: VENC.dn(hojeISO()),
-        cdi: deg && taxas && taxas.historicoDesde ? { degraus: deg, desde: taxas.historicoDesde } : null });
+        cdi: deg ? { degraus: deg, desde: cdiDesde() } : null });
       // quem manter e quem sumiu se decide pelo BANCO, nao pela memoria deste aparelho
       if (!(await recarregarCdbs())) throw new Error("não consegui reler a posição gravada — nada foi gravado");
       const mantidos = manterQuemFalhou(lido);
@@ -5728,11 +5803,7 @@ function renderVencimentos(){
   if (visao === "rend") desenharBarrasRend(); else if (visao === "cal") desenharBarrasVenc();
   ligarAcoesVenc(el);
   talvezSincronizar();
-  // taxa velha: busca em segundo plano e redesenha UMA vez quando chegar
-  const antes = taxas;
-  buscarTaxas(false).then(t => {
-    if (t !== antes && aba === "vencimentos"){ agendaCache = null; render(); }
-  }).catch(() => {});
+  taxasEmDia(() => aba === "vencimentos");
 }
 function linhaPosicao(){
   const pos = posicaoAtual(), velha = VENC.dn(hojeISO()) - VENC.dn(pos) > 31;
@@ -6272,7 +6343,7 @@ function avisosPeriodo(r, completo){
     "aplicação (planilha sem essas colunas) e " + (r.semData === 1 ? "fica" : "ficam") + " fora das aplicações.");
   const ini = r.titulos.venceu.concat(r.titulos.aplicado).map(l => l.cdb.data_aplicacao || l.cdb.data_posicao)
     .filter(Boolean).sort()[0];
-  if (ini && (!taxas || !taxas.historicoDesde || ini < taxas.historicoDesde))
+  if (ini && ini < cdiDesde())
     av.push("O Banco Central ainda não mandou o CDI desde " + VENC.dataBR(ini) + ": o “% do CDI” dos títulos mais antigos " +
       "é aproximado. Toque em Atualizar, em Premissas.");
   return av;
@@ -6385,9 +6456,9 @@ function blocoRendimento(hoje){
   if (hist && hist.estimadas) avisos.push(hist.estimadas + (hist.estimadas === 1 ? " data de compra estimada" : " datas de compra estimadas") +
     " pelo crescimento do saldo (compra anterior à janela do Open Finance), conferidas com a faixa de IR da corretora.");
   const precisaDesde = inicioHistorico();
-  if (estado.cdbs.some(c => c.indexador !== "pre") && (!taxas || !taxas.historicoDesde || taxas.historicoDesde > precisaDesde))
+  if (estado.cdbs.some(c => c.indexador !== "pre") && cdiDesde() > precisaDesde)
     avisos.push("O Banco Central ainda não mandou o CDI desde " + VENC.dataBR(precisaDesde) +
-      (taxas && taxas.historicoDesde ? " (chegou a partir de " + VENC.dataBR(taxas.historicoDesde) + ")" : "") +
+      " (chegou a partir de " + VENC.dataBR(cdiDesde()) + ")" +
       ": até lá, o passado dos pós-fixados usa o CDI mais antigo que chegou — aproximado. Toque em Atualizar, em Premissas.");
   avisos.push("O passado é calculado da compra de cada título, pela taxa dele e pelo CDI que valeu em cada dia (Banco Central) — " +
     "o valor \"na curva\". Líquido = bruto menos o IR na alíquota do mês.");
@@ -7479,12 +7550,7 @@ function renderPlano(){
     el.querySelectorAll("#seg-real-ano button").forEach(b => b.onclick = () => { realAno = b.dataset.a; render(); });
     if (realVisao === "rend"){
       el.querySelectorAll("#seg-rr-ir button").forEach(b => b.onclick = () => { rrLiquido = b.dataset.l === "1"; render(); });
-      // CDI velho ou faltando: busca em segundo plano e redesenha UMA vez quando chegar
-      // (como em Vencimentos; o cache do rendimento ja muda com a curva)
-      const antes = taxas;
-      buscarTaxas(false).then(t => {
-        if (t !== antes && aba === "plano" && planoAba === "realizado" && realVisao === "rend") render();
-      }).catch(() => {});
+      taxasEmDia(() => aba === "plano" && planoAba === "realizado" && realVisao === "rend");
     } else {
       el.querySelectorAll("#real-tab td.ed").forEach(td => td.onclick = () => editarRealizado(td));
       sondarRealizado();
@@ -7707,7 +7773,7 @@ function blocoRendReal(){
     avisos.push(x.rend.semHistorico + (x.rend.semHistorico === 1 ? " título não traz" : " títulos não trazem") +
       " a data e o valor aplicados (planilha): o rendimento deles só conta a partir da data da posição.");
   const precisaDesde = inicioHistorico();
-  if (estado.cdbs.some(c => c.indexador !== "pre") && (!taxas || !taxas.historicoDesde || taxas.historicoDesde > precisaDesde))
+  if (estado.cdbs.some(c => c.indexador !== "pre") && cdiDesde() > precisaDesde)
     avisos.push("O Banco Central ainda não mandou o CDI desde " + VENC.dataBR(precisaDesde) +
       ": até chegar, o passado dos pós-fixados sai aproximado.");
   return '<div class="hdr"><h2>Rendimentos: plano × realizado</h2>' +
