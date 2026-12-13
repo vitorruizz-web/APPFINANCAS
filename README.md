@@ -110,14 +110,15 @@ no mercado secundário, que é a taxa em que o saldo realmente cresce. Por isso 
 traz as movimentações de cada título, e o app calcula a taxa da **compra** pelo próprio saldo
 (`VENC.dePluggy`): no prefixado, com uma compra só, `(bruto de hoje / valor aplicado)^(252 /
 dias úteis desde a compra) − 1`; no CDI, o percentual que leva o aplicado ao bruto de hoje pelo
-CDI que valeu em cada dia útil (histórico do BC — se ele ainda não cobre a compra, fica a taxa
-da emissão até a próxima sincronização). Conferido com a planilha da XP em 19/09/2026: dos 105
+CDI que valeu em cada dia útil (histórico do BC — se ele ainda não cobre a compra, ou parou há mais
+de 5 dias úteis, fica a taxa já gravada ou, na falta dela, a da emissão, até a próxima
+sincronização). Conferido com a planilha da XP em 19/09/2026: dos 105
 prefixados com a compra registrada, 102 batem em 0,01 ponto (os 3 restantes vencem no dia útil
 seguinte), e os 49 do CDI com compra batem em 0,05 ponto. Título que quase não cresceu desde a
 compra paga **juros todo mês** (o cupom sai do saldo) e é marcado sozinho. Vários lotes no
 mesmo dia contam como uma compra.
 
-Quatro cuidados com o que a corretora manda (13/12/2026):
+Seis cuidados com o que a corretora manda (13/12/2026):
 
 - **A emissão nunca é a compra.** Sem movimentação de compra, o título fica com a data estimada
   (e a tela diz) ou sem data; a data da emissão não entra no lugar.
@@ -129,6 +130,13 @@ Quatro cuidados com o que a corretora manda (13/12/2026):
   dia (`VENC.diasDoSaldo`).
 - **Limite de pedidos por minuto.** Com muitos títulos a Pluggy recusa parte das movimentações. A
   função espera e tenta de novo; o que ainda assim não vier usa a compra que o app já conhecia.
+- **O que o app já sabia não se troca por informação pior.** A compra sai da janela com o tempo (a XP
+  mostra uns 12 meses; o BTG, uns 3), pode vir só em parte e, depois do vencimento, vem com a taxa do
+  papel. Nesses casos vale a compra gravada (custo, data e taxa) — desde que o saldo de hoje seja o de
+  antes mais o rendimento: quem comprou mais ou resgatou parte é lido de novo (`VENC.lerPluggy`,
+  `anteriores`). Só serve a linha gravada com a regra de leitura atual (`REGRA_PLUGGY`).
+- **Lista que veio pela metade** (uma página falhou) não troca a carteira: a corretora conta como quem
+  não respondeu e mantém a posição anterior.
 
 Sem a compra na janela do Open Finance (ela começa numa data fixa, diferente em cada corretora, e
 vai acumulando), o
@@ -169,8 +177,9 @@ pedido); o futuro é a mesma projeção do calendário. Cálculo em `VENC.rendim
 - **Quem comprou antes da janela do Open Finance** ganha a data de compra de trás para a frente
   (o aplicado crescendo pela taxa — ou pelo CDI — até o bruto de hoje), conferida com a faixa de
   IR que a corretora provisiona.
-- **Os que já venceram entram até o vencimento**: a função traz as movimentações de quem venceu
-  no último ano; com a compra na janela, o título vira uma linha com `resgate` preenchido em
+- **Os que já venceram entram até o vencimento** (quem foi resgatado antes, até sair): com a compra e a
+  taxa que o app tinha com o título vivo ou, se nunca o viu, com a compra na janela (a função traz as
+  movimentações de quem venceu no último ano). O título vira uma linha com `resgate` preenchido em
   `fin_cdbs` (migração 007), fora do calendário e da posição, e **fica guardado** — o app leva essas
   linhas de uma importação para a outra, porque o Open Finance para de mostrar o título.
 - **Mês parcial**: antes do mês em que o histórico fica completo (depois do último vencimento sem
@@ -206,9 +215,10 @@ lado a lado — para ver se o dinheiro que volta está sendo reaplicado a uma ta
   Título sem data ou valor de aplicação (planilha sem essas colunas) fica fora das aplicações, com aviso.
 - **Taxas** de cada lado em **% ao ano, já sem o IR**, ponderadas pelo valor: no total, por mês e por
   indexador. Para cada título é quanto ele rende por ano da compra ao vencimento, com o CDI que valeu no
-  passado e a curva das Premissas no futuro, e o IR da faixa do prazo dele (LCI/LCA isentas; sem a data da
-  compra, da posição em diante e com o IR das Premissas). Diferença aplicações − vencimentos em pontos: junta
-  a taxa que se conseguiu e o quanto o CDI mudou de uma época para a outra.
+  passado e a curva das Premissas no futuro, e o IR da faixa do prazo dele (juros todo mês: o IR de cada
+  juro; LCI/LCA isentas; sem a data da compra, da posição em diante e com o IR das Premissas). Diferença
+  aplicações − vencimentos em pontos: junta a taxa que se conseguiu e o quanto o CDI mudou de uma época
+  para a outra.
 - O **% do CDI** (antes do IR, como no papel) fica só no detalhe: nos títulos de cada mês e nas listas. Entre
   épocas diferentes ele engana, porque o próprio CDI muda (pedido de 13/12/2026).
 - Na tabela Mês a mês, tocar no mês (a 1ª coluna, com a seta) abre logo abaixo os títulos daquele mês, um a
@@ -228,10 +238,11 @@ lado a lado — para ver se o dinheiro que volta está sendo reaplicado a uma ta
 **O que vence fica guardado** (desde 20/11/2026): toda atualização da posição — planilha ou Open
 Finance — guarda como linha com `resgate` o título da posição anterior que venceu até a data nova e
 não veio nela (`VENC.guardarVencidos`, em `gravarPosicao`), com o saldo e a data da última posição em
-que apareceu; antes, a planilha nova descartava o que venceu. O marco `settings.venc.vencidosDesde`
-(gravado uma vez, na primeira atualização depois disso: o mês seguinte ao da posição anterior, ou o que
-o histórico do Open Finance garante — `VENC.completoDesde`) diz a partir de quando o histórico está
-completo.
+que apareceu; antes, a planilha nova descartava o que venceu. Vale também para o que venceu até hoje e
+não veio na resposta, mesmo com a posição ainda de sexta (`VENC.vencidosQueSumiram`). O marco
+`settings.venc.vencidosDesde` (gravado uma vez, na primeira atualização depois disso: o mês seguinte ao da
+posição anterior, ou o que o histórico do Open Finance garante — `VENC.completoDesde`) diz a partir de
+quando o histórico está completo.
 
 O cálculo mora no bloco `/*<vencimentos>*/` do `index.html` (função pura: dias úteis
 ANBIMA, IR regressivo, curva do CDI, projeção, leitura da planilha) e o leitor de
