@@ -483,6 +483,10 @@ function fim(){
                   .concat([tit("sem", { movimentos: [], issueDate: "2024-03-10T03:00:00.000Z" })]) }, { hoje: d("2026-09-19") });
   igual([outra.taxas.vencimento, outra.cdbs.find(c => c.externo_id === "sem").taxa], [0, 0.12],
         "corretora cuja emissao nao confere com as compras: fica a taxa da emissao");
+  // a data gravada antes de a corretora conferir saiu da taxa do papel (12%): agora que confere, a taxa e a data sao refeitas
+  const dePapel = V.lerPluggy({ itens: [], investimentos: comCompra.concat([tit("sem", { movimentos: [] })]) }, { hoje: d("2026-09-19"), anteriores: [{ externo_id: "sem",
+    indexador: "pre", taxa: 0.12, data_aplicacao: "2025-12-29", valor_aplicado: Pv, valor_bruto: Bv, data_posicao: "2026-09-17", juros_mensais: false }] }).cdbs.find(c => c.externo_id === "sem");
+  igual([+dePapel.taxa.toFixed(4), dePapel.data_aplicacao], [0.15, D0], "data estimada pela taxa do papel, e a corretora passou a conferir: taxa e data sao refeitas");
 
   // ------------------------------------------ aviso "chame o Claude"
   const AG = Date.parse("2026-10-06T15:00:00Z"), hAtras = h => new Date(AG - h * 3600000).toISOString();
@@ -550,6 +554,10 @@ function fim(){
   perto(datas([lote(DB, 1), lote(DA, 2), { tipo: "SELL", data: "2026-09-01T00:00:00.000Z", qtd: 1, valor: 900 }], 2900).valor_aplicado, 2900,
         "com resgate no meio: idem", 1e-9);
   perto(datas([lote(DB, 1), lote(DA, 4)], 2900).valor_aplicado, 2900, "mais cotas compradas do que em carteira: idem", 1e-9);
+  // ... e com a venda a vista, que explica as cotas que faltam: o custo medio das compras, e a data entre elas
+  const comVenda = datas([lote(DB, 2), lote(DA, 2), { tipo: "SELL", data: "2026-09-16T00:00:00.000Z", qtd: 1, valor: 1200 }], 3 * puEm(DB));
+  perto(comVenda.valor_aplicado, (2 * puEm(DA) + 2 * puEm(DB)) * 3 / 4, "comprou em dois dias e vendeu 1 de 4 cotas, tudo a vista: o custo medio das 3 que ficaram", 1e-9);
+  ok(comVenda.data_aplicacao > DA && comVenda.data_aplicacao < DB && comVenda.taxa === 0.15 && !comVenda.juros_mensais, "... com a data entre as duas (" + comVenda.data_aplicacao + ")");
   // cota de R$ 1 vem com centavos, e a soma delas no computador passa do total por um fio (3210,07 + 1789,96 > 5000,03)
   ok(3210.07 + 1789.96 > 5000.03, "(o exemplo e mesmo um em que a soma passa)");
   perto(datas([lote(DA, 3210.07), lote(DB, 1789.96)].map(m => Object.assign(m, { valor: m.valor / 1000 })), 5300,
@@ -602,6 +610,14 @@ function fim(){
   const depoisJ = V.lerPluggy({ itens: [], investimentos: [Object.assign({}, compraJ, { movimentos: null })] }, Object.assign({ anteriores: antesJ.cdbs }, opC));
   igual([antesJ.cdbs[0].data_aplicacao, depoisJ.cdbs[0].data_aplicacao], ["2026-06-15", "2026-06-15"],
         "titulo que pagou juros e ficou sem movimentacao: a data da compra segue a que o app ja conhecia");
+  // paga juros todo mes, e o app ja sabia: no 2o mes o saldo ja cresceu mais da metade do que devia, e parecia uma compra a meia taxa
+  const pagaMes = (bruto, ant, extra) => { const c = denovo(Object.assign({ quantity: 1, amount: bruto, amountOriginal: 1000, taxes: 1, movimentos: [COMPRA("2026-07-10", 1000)] }, extra || {}), ant).cdbs[0];
+    return [c.juros_mensais, c.taxa, c.data_aplicacao]; };
+  const jaSabia = { externo_id: "est", indexador: "pre", taxa: 0.15, data_aplicacao: "2026-07-10", valor_aplicado: 1000, valor_bruto: 1002, data_posicao: "2026-08-14", juros_mensais: true };
+  igual([pagaMes(1017, [jaSabia]), pagaMes(1017, [jaSabia], { movimentos: null })], [[true, 0.15, "2026-07-10"], [true, 0.15, "2026-07-10"]],
+        "quem ja se sabia que paga juros todo mes continua, mesmo com o saldo crescido alem da metade (com a compra a vista ou nao)");
+  const cheio = 1000 * Math.pow(1.148, V.du(d("2026-07-10"), d(POS)) / 252);
+  igual(pagaMes(cheio, [jaSabia]).slice(0, 2).map(x => x === false ? x : +(+x).toFixed(3)), [false, 0.148], "... e se o saldo cresceu tudo o que devia, a marca estava errada: sai");
   // CDI parado no tempo (o BC nao respondeu neste aparelho): a conta sairia torta, e calada
   const ateCDI = (ate, ant, extra) => V.lerPluggy({ itens: [], investimentos: [Object.assign({}, INVC, { id: "est", conector: "XP" }, extra || {})] },
     { hoje: d("2026-09-19"), cdi: { degraus: degC, desde: "2025-10-06", ate }, anteriores: ant || [] });
@@ -638,11 +654,54 @@ function fim(){
   const maisUma = denovo({ movimentos: [lote("2026-09-15", 1)] }, [eraDe(2)]).cdbs[0], vendeu1 = denovo({ movimentos: [{ tipo: "SELL", data: "2026-09-16T00:00:00.000Z", qtd: 1, valor: 1200 }] }, [eraDe(4)]).cdbs[0];
   perto(maisUma.valor_aplicado, 2 * puEm(DA) + puEm("2026-09-15"), "comprou mais, e a 1a compra ja saiu da janela: o custo que o app conhecia mais o da compra nova", 1e-9);
   ok(maisUma.data_aplicacao > DA && maisUma.data_aplicacao < "2026-09-15", "... com a data estimada entre as duas (" + maisUma.data_aplicacao + ")");
+  const maisMenos = denovo({ movimentos: [lote("2026-09-15", 2), { tipo: "SELL", data: "2026-09-16T00:00:00.000Z", qtd: 1, valor: 1200 }], taxes: 0.175 * (hojeR - 2 * puEm(DA) - puEm("2026-09-15")) }, [eraDe(2)]).cdbs[0];
+  perto(maisMenos.valor_aplicado, (2 * puEm(DA) + 2 * puEm("2026-09-15")) * 3 / 4, "comprou mais 2 e vendeu 1, entre duas leituras: o custo medio das 3 que ficaram", 1e-9);
+  ok(maisMenos.data_aplicacao > DA && maisMenos.data_aplicacao < "2026-09-15", "... com a data entre as compras (" + maisMenos.data_aplicacao + ")");
+  // a corretora nao mandou o valor de uma compra: sem ele nao ha custo medio nem dia medio -- nada se inventa, e nada quebra
+  const mudo = m => Object.assign({}, m, { valor: null }), semValor = datas([mudo(lote(DB, 1)), mudo(lote(DA, 2))], 2900), novaMuda = denovo({ movimentos: [mudo(lote("2026-09-15", 1))] }, [eraDe(2)]).cdbs[0];
+  igual([semValor.valor_aplicado, semValor.juros_mensais, novaMuda.valor_aplicado, novaMuda.juros_mensais], [2900, false, 3 * puEm(DB), false], "compra sem o valor: fica o custo que a corretora mandou");
   // compras de idades diferentes pagam aliquotas diferentes: a faixa do IR nao confere a data do meio
   const misto = { taxes: 0.175 * (hojeR - maisUma.valor_aplicado) };
   igual([denovo(Object.assign({ movimentos: [lote("2026-09-15", 1)] }, misto), [eraDe(2)]).cdbs[0].data_aplicacao, datas([lote(DB, 1), lote(DA, 2)], 3 * puEm(DB), misto).data_aplicacao],
         [maisUma.data_aplicacao, emDois.data_aplicacao], "... tambem quando o IR vem de duas faixas (com a 1a compra fora da janela ou nela)");
+  // ... e quem paga juros todo mes cresce so desde o ultimo juro: a conta daria uma compra depois das duas. Vale o dia medio
+  const L5 = Object.assign(COMPRA("2026-05-15", 5000), { qtd: 5 }), L10 = Object.assign(COMPRA("2026-01-20", 10000), { qtd: 10 }), jurosC = r => [r.cdbs[0].juros_mensais, r.cdbs[0].data_aplicacao, r.cdbs[0].valor_aplicado, r.historico.semData];
+  const juros2 = estim({ quantity: 15, amount: 15135, amountOriginal: 15000, taxes: 27, movimentos: [L5, L10] }), certoJ = [true, "2026-02-27", 15000, 0];
+  igual(jurosC(juros2), certoJ, "comprado em dois dias e pagando juros todo mes: cresceu menos da metade do que devia, vale o dia medio das compras");
+  const meses = (movs, ant, bruto) => jurosC(denovo({ quantity: 15, amount: bruto, amountOriginal: 15000, taxes: 27, movimentos: movs }, [ant]));
+  igual([meses([], juros2.cdbs[0], 15020), meses(null, juros2.cdbs[0], 15180)], [certoJ, certoJ], "... e continua assim quando as compras saem da janela");
+  const jaPagava = { externo_id: "est", indexador: "pre", taxa: 0.15, data_aplicacao: "2026-01-20", valor_aplicado: 10000, valor_bruto: 10050, data_posicao: "2026-05-12", juros_mensais: true };
+  igual([meses([L5], jaPagava, 15135), meses([L5], jaPagava, 15000)], [certoJ, certoJ], "quem ja se sabia que paga juros todo mes, e comprou mais: segue pagando, no dia medio");
+  igual(meses([Object.assign({}, L10, { data: "2026-05-15T00:00:00.000Z" }), { tipo: "SELL", data: "2026-06-16T00:00:00.000Z", qtd: 5, valor: 5040 }], jaPagava, 15135), [true, "2026-03-19", 15000, 0],
+        "... tambem se vendeu uma parte no meio");
+  igual(datas([lote(DB, 1), lote(DA, 2)], 3 * puEm(DB), { rate: 9 }).data_aplicacao, DA, "comprado a uma taxa bem melhor que a do papel: a data estimada nao passa da 1a compra para tras");
   igual([+vendeu1.valor_aplicado.toFixed(6), vendeu1.data_aplicacao], [+(3 * puEm(DA)).toFixed(6), DA], "vendeu 1 de 4 cotas, com a compra ja fora da janela: custo das 3 que ficaram, na mesma data");
+  // uma cota em cem: o saldo quase nao muda, e o custo muda -- com a venda a vista, por listar, sem movimentacao, e com a corretora sem baixar o valor
+  const umaEmCem = (movs, orig) => { const c = denovo({ quantity: 99, amount: 99 * puEm(POS), amountOriginal: orig * puEm(DA), taxes: 0, movimentos: movs }, [eraDe(100)]).cdbs[0];
+    return [+(c.valor_aplicado / puEm(DA)).toFixed(6), c.data_aplicacao, +c.taxa.toFixed(4)]; };
+  const V1 = { tipo: "SELL", data: "2026-09-16T00:00:00.000Z", qtd: 1, valor: 1200 };
+  igual([umaEmCem([V1], 99), umaEmCem([], 99), umaEmCem(null, 99), umaEmCem([V1], 100)], [[99, DA, 0.15], [99, DA, 0.15], [99, DA, 0.15], [99, DA, 0.15]],
+        "vendeu 1 cota de 100, com a compra fora da janela: o custo baixa 1%, e a taxa nao muda");
+  const maisUmaEmCem = denovo({ quantity: 101, amount: 101 * puEm(POS), amountOriginal: 101 * puEm("2026-09-15"), taxes: 0, movimentos: [lote("2026-09-15", 1)] }, [eraDe(100)]).cdbs[0];
+  perto(maisUmaEmCem.valor_aplicado, 100 * puEm(DA) + puEm("2026-09-15"), "comprou 1 a mais, tendo 100: soma o custo dela", 1e-6);
+  // um mes sem abrir o app: o rendimento do mes cobre o resgate de 3%, e so a taxa do titulo o denuncia
+  const umMes = (extra, ant) => resumoC(denovo(Object.assign({ quantity: 97, amount: 97 * puEm(POS), amountOriginal: 97 * puEm(DA), taxes: 0, movimentos: [] }, extra || {}),
+    [Object.assign(eraDe(100), { data_posicao: "2026-08-18", valor_bruto: 100 * puEm("2026-08-18") }, ant || {})]).cdbs[0]).slice(0, 2);
+  igual([umMes(), umMes({ quantity: 100, amount: 100 * puEm(POS) })], [[+(97 * puEm(DA)).toFixed(6), DA], [+(100 * puEm(DA)).toFixed(6), DA]],
+        "um mes depois: resgatou 3% (o custo baixa) ou nada, e a corretora so manda outro valor aplicado (o conhecido fica)");
+  // comprou mais e vendeu quase tudo, sem nada disso na lista: o valor aplicado baixou, mas nao na medida do saldo
+  const virou = denovo({ rate: 15, quantity: 80, amount: 80 * puEm(POS), amountOriginal: 80 * puEm("2026-07-01"), taxes: 0 },
+    [Object.assign(eraDe(100), { data_posicao: "2026-06-19", valor_bruto: 100 * puEm("2026-06-19") })]).cdbs[0];
+  igual([virou.taxa, virou.data_aplicacao, virou.juros_mensais], [0.15, "2026-07-01", false], "... e se o valor aplicado e o saldo nao baixaram na mesma medida, nao foi so um resgate: e outra compra");
+  // duas compras na lista e menos cotas em carteira, com a venda por listar: o custo e o da corretora, e nao o das compras
+  const porListar = datas([lote("2026-09-08", 30), lote(DA, 10)], 20 * puEm("2026-09-08"), { quantity: 20, amount: 20 * puEm(POS), taxes: 0 });
+  igual([porListar.juros_mensais, porListar.data_aplicacao, porListar.taxa], [false, "2026-09-08", 0.15], "comprou em dois dias e a venda ainda nao foi listada: nao vira \"paga juros todo mes\"");
+  igual(resumoC(denovo({ movimentos: [], amountOriginal: 3 * puEm(DA) }, [emDois]).cdbs[0]), resumoC(emDois),
+        "comprado em dois dias, e a corretora manda todas as cotas ao preco da 1a, mais barata: nada saiu, fica o custo certo");
+  const cdiEm2 = dia => 1000 * V.fator({ indexador: "cdi", taxa: 1.18 }, d("2026-01-05"), d(dia), degC), cdi99 = denovo({ rate: 110, rateType: "CDI", quantity: 99, amount: 99 * cdiEm2(POS),
+    amountOriginal: 99000, taxes: 0, movimentos: [V1] }, [{ externo_id: "est", indexador: "cdi", taxa: 1.18, data_aplicacao: "2026-01-05", valor_aplicado: 100000, valor_bruto: 100 * cdiEm2("2026-09-14"),
+    data_posicao: "2026-09-14", juros_mensais: false }]).cdbs[0];
+  igual([+cdi99.valor_aplicado.toFixed(6), cdi99.data_aplicacao, cdi99.taxa], [99000, "2026-01-05", 1.18], "vendeu 1 cota de 100 num CDB de 118% do CDI: idem");
   igual(resumoC(denovo({ movimentos: [lote("2026-09-15", 1)] }, [eraDe(3)]).cdbs[0]).slice(0, 2), [+(3 * puEm(DA)).toFixed(6), DA],
         "compra nova listada antes de entrar no saldo: ainda vale so a conhecida");
   igual([nula({ amount: 2 * Bv, amountOriginal: 2.1 * Pv }, gravada({ valor_bruto: Bv, data_posicao: "2026-09-17" })).taxas.emissao,
@@ -758,6 +817,16 @@ function fim(){
   igual([fimDe(foiTudo), fimDe(aoVencer(venc("resg", [VF]), foiTudo.resgatados[0])), fimDe(vendeuAntes([Object.assign({}, VF, { valor: 550 })]))],
         [[["2026-08-15 2026-08-15"], 0], [["2026-08-15 2026-08-15"], 0], [[T2 + " " + T2], 0]],
         "vendeu dias antes do vencimento, sem a compra a vista: se a venda vale o saldo que o app conhecia, saiu nela; se vale so uma parte, foi ate o vencimento");
+  igual(fimDe(cedo([CP, VD], cedo([], vivo(doAr)).resgatados[0])), [["2026-08-03 2026-08-03"], 0],
+        "guardado com a saida no futuro, e a venda so apareceu na 2a leitura: o palpite (hoje) da lugar ao dia em que vendeu tudo");
+  const NOVA = { tipo:"BUY", data: "2026-08-11T00:00:00.000Z", qtd: 1, valor: 1100, pu: 1100 }, VN = Object.assign({}, VD, { data: "2026-08-13T00:00:00.000Z", valor: 1110 });
+  igual(fimDe(vendeuAntes([NOVA, VN]))[0], [T2 + " " + T2], "comprou mais, vendeu so uma parte e o resto venceu, tudo entre duas leituras: foi ate o vencimento");
+  igual(fimDe(vendeuAntes([Object.assign({}, NOVA, { qtd: 3, valor: 3300 }), Object.assign({}, VN, { qtd: 2, valor: 2200 })]))[0], [T2 + " " + T2],
+        "... tambem quando a parte vendida vale mais do que o saldo que o app conhecia");
+  // vendeu tantas cotas quantas comprou por ultimo, e a 1a compra ja saiu da janela: as que se veem empatam, mas o resto seguiu
+  const duasC = vivo({ data_posicao: "2026-08-05", valor_aplicado: 2 * P2, data_aplicacao: "2025-11-10", valor_bruto: 2300 }), empate = aoVencer(venc("resg", [CP, VD]), duasC);
+  igual([fimDe(empate), fimDe(aoVencer(venc("resg", [CP, VD]), empate.resgatados[0]))], [[[T2 + " " + T2], 0], [[T2 + " " + T2], 0]],
+        "a venda de uma parte, do tamanho da unica compra a vista, nao e a saida -- nem na leitura seguinte, pela linha ja guardada");
   const cdiP = Object.assign(venc("resg", [Object.assign({}, CP, { qtd: 2, valor: 2 * P2 }), Object.assign({}, VP, { qtd: 1 })]), { rate: 110, rateType: "CDI" });
   igual([aoVencer(cdiP, vivo(vivoC)), aoVencer(cdiP)].map(r => [r.resgatados[0].valor_aplicado, r.resgatados[0].taxa]), [[P2, 1.18], [P2, 1.1]],
         "resgatou metade e o resto venceu: o custo das cotas que ficaram, com a taxa que o app conhecia");
@@ -788,6 +857,9 @@ function fim(){
     igual([linha(s2, "x"), linha(s2, "b"), s2.regraVelha], [[[null, false]], [["2026-03-10", false]], []],
           "... quando volta, ela e lida da janela, como na primeira vez (a emissao nao vira compra); do BTG, ja relido, o app lembra a compra");
     igual(sinc([doBTG()], depois).regraVelha, ["XP"], "... e se falhar de novo, a anotacao continua");
+    const xSaiu = Object.assign({}, INV, { id: "x", conector: "XP", status: "TOTAL_WITHDRAWAL", balance: 0, amount: 0, quantity: 0, movimentos: [] });
+    igual(sinc([xSaiu, Object.assign({}, INV, { id: "x2", conector: "XP" }), doBTG()], depois).linhas.filter(c => c.externo_id === "x").map(c => [c.vencimento, c.resgate, c.saldo_liquido]),
+          [["2026-09-17", "2026-09-17", 0]], "... e o que foi vendido antes de ela voltar, sem a venda a vista, fica guardado ate a ultima vez em que o app o viu");
     igual(linha(sinc([xVoltou], { cdbs: [daXP], venc: { regra: 2 } }), "x")[0][0], "2025-03-10", "(linha lida pela regra de hoje: a compra gravada vale)");
     const vB = sinc([doBTG(), Object.assign(venc("vb", []), { conector: "BTG", dueDate: "2026-08-20T03:00:00.000Z" })], depois).historico;
     igual([vB.faltam, vB.faltamDe, vB.faltamAte, vB.completoDesde, vB.horizonte], [2, "2026-05-04", "2026-08-20", "2026-09", "2026-03-02"],

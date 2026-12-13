@@ -124,8 +124,10 @@ Seis cuidados com o que a corretora manda (13/12/2026):
 - **A emissão nunca é a compra.** Sem movimentação de compra, o título fica com a data estimada
   (e a tela diz) ou sem data; a data da emissão não entra no lugar.
 - **Comprado em mais de um dia**, ou com parte das cotas antes da janela: não há uma data só, e o
-  custo é a soma das compras (as cotas que a janela não mostra, pelo preço que a corretora mandou).
-  O campo de valor aplicado do BTG traz, nesse caso, todas as cotas ao preço de uma das compras.
+  custo é a soma das compras (as cotas que a janela não mostra, pelo preço que a corretora mandou;
+  com resgate de uma parte à vista, o custo médio). O campo de valor aplicado do BTG traz, nesse caso,
+  todas as cotas ao preço de uma das compras. A data estimada fica entre a primeira e a última compra;
+  saldo que cresceu menos da metade do que devia é de quem paga juros todo mês, e vale o dia médio.
 - **O dia do saldo pode vir adiantado.** Um sábado carimbado num saldo de sexta baixa a taxa de quem
   comprou há pouco. O IOF dos primeiros 29 dias diz quantos dias o saldo tem de fato, e o app usa esse
   dia (`VENC.diasDoSaldo`).
@@ -135,7 +137,8 @@ Seis cuidados com o que a corretora manda (13/12/2026):
   mostra uns 12 meses; o BTG, uns 3), pode vir só em parte e, depois do vencimento, vem com a taxa do
   papel. Nesses casos vale a compra gravada (custo, data e taxa) — desde que o saldo de hoje seja o de
   antes mais o rendimento. Quem comprou mais ou resgatou parte: as cotas das movimentações dizem quanto
-  do saldo já estava lá, e o custo acompanha; sem elas, é lido de novo. Só serve a linha gravada com a
+  do saldo já estava lá, e o custo acompanha; sem elas, vale o custo que a corretora baixou, se foi na
+  mesma medida do saldo, ou é lido de novo. Só serve a linha gravada com a
   regra de leitura atual (`REGRA_PLUGGY`); a corretora que falha justo na primeira leitura com a regra
   nova fica anotada em `venc.regraVelha` e é relida quando voltar.
 - **Lista que veio pela metade** (uma página falhou) não troca a carteira: a corretora conta como quem

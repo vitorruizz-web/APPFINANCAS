@@ -2181,7 +2181,8 @@ window.VENC = (function () {
   // (13/12/2026). Vale como quem comprou antes da janela: sem dia nem valor de compra.
   // Com menos cotas do que as compradas num dia so, resgatou parte: `fica` = quanto sobrou. As
   // que ficaram custaram o mesmo por cota, e a conta da taxa continua valendo (a corretora pode
-  // demorar a listar a venda e nao baixar o valor aplicado).
+  // demorar a listar a venda e nao baixar o valor aplicado). Compradas em mais de um dia, so com a
+  // venda a vista, que explique as cotas que faltam: vale o custo medio.
   function compraPluggy(inv) {
     const movs = inv.movimentos;
     if (!Array.isArray(movs)) return null;
@@ -2191,11 +2192,12 @@ window.VENC = (function () {
     const somaCotas = l => l.reduce((s, m) => s + (+m.qtd > 0 ? +m.qtd : NaN), 0), q = +inv.quantity, cotas = somaCotas(compras);
     const emParte = q > 0 && q > cotas * 1.001;     // cota nao informada (NaN): nao da para saber
     const unica = compras.length >= 1 && dias.length === 1 && !!dias[0] && !emParte;
-    const fica = unica && q > 0 && q < cotas * 0.999 ? q / cotas : 1;
-    const soma = fica * compras.reduce((s, m) => s + (+m.valor > 0 ? +m.valor : 0), 0);
     // a venda listada tem de explicar as cotas que sobraram (senao, o saldo ainda pode ser o de antes dela)
-    const fecha = !vendas.length || (unica && Math.abs(cotas - somaCotas(vendas) - q) <= cotas * 0.001);
-    return { n: compras.length, dia: unica ? dias[0] : null, valor: unica && soma > 0 ? soma : null, soma, cotas, emParte, fica,
+    const explica = vendas.length > 0 && Math.abs(cotas - somaCotas(vendas) - q) <= cotas * 0.001, fecha = !vendas.length || explica;
+    const fica = (unica || explica) && q > 0 && q < cotas * 0.999 ? q / cotas : 1;
+    const soma = fica * compras.reduce((s, m) => s + (+m.valor > 0 ? +m.valor : 0), 0);
+    const lotes = dias.length > 1 && dias.every(Boolean) && !emParte && compras.every(m => +m.valor > 0) ? compras.map(m => [diaBrasilia(m.data || m.liquidacao), m.valor * fica]) : null;
+    return { n: compras.length, dia: unica ? dias[0] : null, valor: unica && soma > 0 ? soma : null, soma, cotas, emParte, fica, lotes,
              limpa: fecha && !movs.some(m => m && m.tipo && !/^(BUY|SELL|TAX)$/.test(m.tipo)) };
   }
   // Quanto custou. Com uma compra so, e o valor aplicado que a corretora manda. Com compras
@@ -2206,7 +2208,7 @@ window.VENC = (function () {
     const orig = +inv.amountOriginal > 0 ? +inv.amountOriginal : null, q = +inv.quantity;
     if (!compra || !compra.n) return orig;
     if (compra.dia) return (compra.fica < 1 && compra.valor) || orig || compra.valor;
-    const resto = q - compra.cotas;                     // NaN = cota nao informada: nao da para somar
+    const resto = q - compra.cotas * compra.fica;       // NaN = cota nao informada: nao da para somar
     const faltam = Math.abs(resto) <= q * 1e-6 ? 0 : resto;   // (a soma de cotas com centavos sobra ou falta um fio)
     if (!compra.limpa || !(compra.soma > 0) || !(faltam >= 0) || (faltam > 0 && !orig)) return orig;
     return compra.soma + (faltam > 0 ? faltam * orig / q : 0);
@@ -2241,19 +2243,27 @@ window.VENC = (function () {
   // CDI voltava a ser lido pelos 110% do papel, sem data (13/12/2026). So serve se o saldo de
   // hoje e o de antes mais o rendimento. Quem comprou mais ou resgatou parte desde entao: as
   // cotas das movimentacoes dizem quanto do saldo de hoje ja estava la, e o custo acompanha (com
-  // compra nova, `somada`: sem data, que ja nao e uma so). Sem elas, e outra compra: null.
-  function compraConhecida(inv, g) {
+  // compra nova, vao os `lotes`: sem data, que ja nao e uma so). Venda que nao veio na lista
+  // aparece no valor aplicado: a corretora o baixou na mesma medida do saldo. Vender 1 cota em 100
+  // quase nao mexe nele: dos casos que cabem, vale o que cresceu mais perto da taxa do titulo.
+  // Nenhum cabe: e outra compra.
+  function compraConhecida(inv, g, cdi) {
     if (!g || !(+g.valor_aplicado > 0) || g.indexador !== taxaPluggy(inv).indexador) return null;
+    if (!(+g.valor_bruto > 0)) return g;
     const pos = diaBrasilia(inv.date), n = pos && g.data_posicao ? du(dn(g.data_posicao), dn(pos)) : 0;
-    const bate = parte => { const cresceu = +g.valor_bruto > 0 ? +inv.amount * parte / +g.valor_bruto : 1;
-                            return cresceu >= 0.98 && cresceu <= 1.005 * Math.pow(1.25, n / 252); };
-    if (bate(1)) return g;
-    const desde = (inv.movimentos || []).filter(m => m && g.data_posicao && diaBrasilia(m.data || m.liquidacao) > g.data_posicao);
-    const soma = (tipo, campo) => desde.reduce((s, m) => s + (m.tipo === tipo ? +m[campo] || 0 : 0), 0);
-    const q = +inv.quantity, novas = soma("BUY", "qtd"), antes = q - novas + soma("SELL", "qtd");
-    if (!(q > 0) || !(antes > 0) || antes === q || !bate(antes / q)) return null;
-    return Object.assign({}, g, { valor_aplicado: (+g.valor_aplicado + soma("BUY", "valor")) * q / (antes + novas),
-                                  data_aplicacao: novas > 0 ? null : g.data_aplicacao, somada: novas > 0 });
+    const desde = tipo => (Array.isArray(inv.movimentos) ? inv.movimentos : []).filter(m => m && m.tipo === tipo && g.data_posicao && diaBrasilia(m.data || m.liquidacao) > g.data_posicao);
+    const soma = (l, campo) => l.reduce((s, m) => s + (+m[campo] || 0), 0), compras = desde("BUY"), novas = soma(compras, "qtd");
+    const q = +inv.quantity, antes = q - novas + soma(desde("SELL"), "qtd"), custo = +g.valor_aplicado, veio = +inv.amountOriginal;
+    const degraus = cdi && cdi.degraus, espera = n ? fator(g.indexador === "pre" || degraus ? g : { indexador: "pre", taxa: 0.14 }, dn(g.data_posicao), dn(pos), degraus) : 1;
+    const cresceu = parte => +inv.amount * parte / +g.valor_bruto, longe = parte => Math.abs(Math.log(cresceu(parte) / espera));
+    const casos = [[1, g]];                            // [o saldo de antes, hoje, sobre o que veio; a compra]
+    if (q > 0 && antes > 0 && antes !== q && compras.every(m => +m.valor > 0)) {
+      const fica = q / (antes + novas), lotes = [[g.data_aplicacao, custo * fica]].concat(compras.map(m => [diaBrasilia(m.data || m.liquidacao), m.valor * fica]));
+      casos.push([antes / q, Object.assign({}, g, { valor_aplicado: soma(lotes, 1), data_aplicacao: novas > 0 ? null : g.data_aplicacao, lotes: novas > 0 && g.data_aplicacao ? lotes : null })]);
+    } else if (!compras.length && !g.juros_mensais && veio > 0 && veio < custo * 0.999 && longe(custo / veio) <= 0.005)
+      casos.push([custo / veio, Object.assign({}, g, { valor_aplicado: veio })]);
+    const cabem = casos.filter(([parte]) => cresceu(parte) >= 0.98 && cresceu(parte) <= 1.005 * Math.pow(1.25, n / 252));
+    return cabem.length ? cabem.sort((a, b) => longe(a[0]) - longe(b[0]))[0][1] : null;
   }
   // Onde a janela nao mostra a compra inteira, entra a conhecida, e a taxa e refeita pelo saldo
   // de hoje. Taxa igual a do papel: ela nao saiu da compra (feita em mais de um dia, nunca vista,
@@ -2353,21 +2363,34 @@ window.VENC = (function () {
   // Data da aplicacao de tras para a frente, para quem comprou antes da janela do Open
   // Finance: quantos dias uteis antes da posicao o aplicado, crescendo pela taxa (ou pelo
   // CDI que valeu), vira o bruto de hoje. So vale se cair na faixa de IR da corretora.
-  function estimarAplicacao(cdb, inv, cdi) {
+  // `lotes` = comprado em mais de um dia ([dia, valor] de cada compra): o IR vem de mais de uma faixa
+  // e nao confere nada; quem confere sao as compras. O dia estimado fica entre a primeira e a ultima.
+  // Se elas somam o custo, e o saldo cresceu menos da metade do que devia: paga juros todo mes (a
+  // regra de dePluggy para quem comprou num dia so) -- marca no cdb, e vale o dia medio das compras.
+  function estimarAplicacao(cdb, inv, cdi, lotes) {
     const P = +cdb.valor_aplicado, B = +inv.amount, pos = cdb.data_posicao ? dn(cdb.data_posicao) : NaN;
-    if (!(P > 0) || !(B > P) || !isFinite(pos) || cdb.juros_mensais) return null;
+    if (!(P > 0) || !isFinite(pos)) return null;
+    const dias = (lotes || []).map(l => dn(l[0])).sort((a, b) => a - b), chao = lotes ? dias[0] : pos - 20000;
+    const total = (lotes || []).reduce((s, l) => s + l[1], 0), ha = lotes ? lotes.reduce((s, l) => s + l[1] * (pos - dn(l[0])), 0) / total : 0;   // dias desde a compra, na media
+    if (lotes && cdb.juros_mensais) return iso(Math.round(pos - ha));
+    if (!(B > P) || cdb.juros_mensais) return null;
     let d = pos;
     if (cdb.indexador === "pre") {
       const n = Math.round(252 * Math.log(B / P) / Math.log(1 + +cdb.taxa));
-      for (let k = 0; k < n && pos - d < 20000; ) { d--; if (ehUtil(d)) k++; }
+      for (let k = 0; k < n && d > chao; ) { d--; if (ehUtil(d)) k++; }
     } else if (cdb.indexador === "cdi" && cdi && cdi.degraus && cdi.desde) {
       const lim = dn(cdi.desde), sp = cdb.spread ? Math.pow(1 + +cdb.spread, 1 / 252) : 1, alvo = B / P;
-      for (let f = 1; f < alvo * (1 - 1e-10); ) {         // (a ordem do produto muda o ultimo digito)
+      for (let f = 1; f < alvo * (1 - 1e-10) && d > chao; ) {   // (a ordem do produto muda o ultimo digito)
         d--;
         if (d < lim) return null;                       // o historico do CDI nao chega la
         if (ehUtil(d)) f *= (1 + +cdb.taxa * (Math.pow(1 + cdiEm(cdi.degraus, d), 1 / 252) - 1)) * sp;
       }
     } else return null;
+    if (lotes) {
+      if (Math.abs(total - P) > 0.005 * P || ha <= 10 || pos - d >= ha / 2) return iso(Math.min(d, dias[dias.length - 1]));
+      cdb.juros_mensais = true;
+      return iso(Math.round(pos - ha));
+    }
     const fx = faixaIR(B - P, +inv.taxes), em = diaBrasilia(inv.issueDate);
     if (fx && !cdb.isento_ir && (pos - d < fx[0] - 10 || pos - d > fx[1] + 10)) return null;
     if (em && d < dn(em)) return null;                 // ninguem compra antes da emissao
@@ -2377,11 +2400,12 @@ window.VENC = (function () {
   // (vendas = os dias das que estao a vista; tudo = elas somam a compra inteira, ou valem o saldo
   // que o app viu por ultimo, se a compra ja nao esta a vista). Venda de antes
   // da ultima vez que o app o viu vivo foi de uma parte so. Sem ela a vista, vale essa ultima vez
-  // -- um palpite, que se corrige quando a venda aparece. null = nunca visto, e nada diz quando.
+  // -- um palpite, que se corrige quando a venda aparece (mesmo antes dele, se foi de tudo: quem a
+  // versao antiga guardou ate 2028 ganha "hoje"). null = nunca visto, e nada diz quando.
   function diaDaSaida(venc, vendas, tudo, g, hoje) {
     const cedo = dn(venc) > hoje, v = vendas.slice().sort().pop();
     const visto = !g ? null : !g.resgate ? g.data_posicao : g.resgate < venc ? g.resgate : null;
-    if (v && v < venc && (cedo || tudo) && !(visto && v < visto)) return v;
+    if (v && v < venc && (cedo || tudo) && !(visto && v < visto && !(tudo && g.resgate))) return v;
     return cedo ? visto || (g ? iso(hoje) : null) : (g && g.resgate) || venc;
   }
   // Titulo que saiu (o saldo vem zerado): entra no "quanto rendeu por mes" da compra ate sair. O
@@ -2399,10 +2423,14 @@ window.VENC = (function () {
     const compras = movs.filter(m => m.tipo === "BUY"), vendas = movs.filter(m => m.tipo === "SELL");
     const cotas = l => l.reduce((s, m) => s + (+m.qtd > 0 ? +m.qtd : 0), 0), qtd = cotas(compras);
     const dias = [...new Set(compras.map(dia))], bruta = compras.reduce((s, m) => s + (+m.valor > 0 ? +m.valor : 0), 0);
-    const vendido = g && !g.resgate ? vendas.reduce((s, m) => s + (dia(m) > g.data_posicao && +m.valor > 0 ? +m.valor : 0), 0) : 0;
-    const tudo = (qtd > 0 && Math.abs(cotas(vendas) - qtd) <= qtd * 0.001) || (vendido > 0 && +g.valor_bruto > 0 && vendido >= +g.valor_bruto * 0.98);
+    // vendeu tudo? As cotas dizem, se a janela mostra a compra inteira (a que o app conhecia comeca nela, ou
+    // custou o mesmo); e, desde a ultima vez que o app o viu, a venda vale o saldo de entao mais o que comprou depois
+    const inteira = !g || dias.slice().sort()[0] <= g.data_aplicacao || Math.abs(bruta - +g.valor_aplicado) <= bruta * 0.005;
+    const desde = l => l.reduce((s, m) => s + (dia(m) > g.data_posicao && +m.valor > 0 ? +m.valor : 0), 0);
+    const tudo = (inteira && qtd > 0 && Math.abs(cotas(vendas) - qtd) <= qtd * 0.001) ||
+                 (!!g && !g.resgate && +g.valor_bruto > 0 && desde(vendas) >= 0.98 * (+g.valor_bruto + desde(compras)));
     const T = diaDaSaida(venc, vendas.map(dia).filter(Boolean), tudo, g, hoje);
-    if (!T) return null;
+    if (!T) return {};
     // resgatou parte antes de sair: o custo e o das cotas que ficaram, como nos vivos
     const fica = qtd > 0 ? Math.max(0, 1 - cotas(vendas.filter(m => dia(m) < T)) / qtd) : 1, P = bruta * fica;
     const naJanela = dias.length === 1 && !!dias[0] && P > 0 && dn(dias[0]) < dn(T), doPapel = g && Math.abs(+g.taxa - tx.taxa) < 1e-6;
@@ -2468,7 +2496,7 @@ window.VENC = (function () {
     const venceu = i => i.status === "TOTAL_WITHDRAWAL" ||
       (!(+i.balance > 0) && i.dueDate && isFinite(hoje) && dn(diaBrasilia(i.dueDate)) <= hoje);
     const conhecidas = {};                            // id -> a compra que o app ja conhecia, nos vivos em que ela serve
-    const comConhecida = i => comCompraConhecida(i, conhecidas[i.id] = venceu(i) ? null : compraConhecida(i, gravadas[i.id]));
+    const comConhecida = i => comCompraConhecida(i, conhecidas[i.id] = venceu(i) ? null : compraConhecida(i, gravadas[i.id], opts && opts.cdi));
     // lista que parou no meio (a pagina seguinte falhou) trocaria a carteira por um pedaco dela: a
     // corretora conta como quem nao respondeu, e o app mantem a posicao anterior
     const pelaMetade = new Set(((resp && resp.itens) || []).filter(i => /^investimentos HTTP/.test(i.erro || "")).map(i => i.conector));
@@ -2491,6 +2519,11 @@ window.VENC = (function () {
           a.indexador === r.cdb.indexador && (a.juros_mensais ? !vendeu : Math.abs(+a.taxa - r.cdb.taxa) > 1e-6)) {
         Object.assign(r.cdb, { taxa: +a.taxa, juros_mensais: !!a.juros_mensais });
         r.taxaDe = a.juros_mensais ? "juros" : "compra";
+      }
+      // quem paga juros todo mes cresce so desde o ultimo: no 2o mes passa da metade, e parecia uma compra a meia taxa
+      if (a && a.juros_mensais && r.taxaDe === "compra" && a.data_aplicacao === r.cdb.data_aplicacao && a.indexador === r.cdb.indexador && r.cdb.taxa < 0.9 * +a.taxa) {
+        Object.assign(r.cdb, { taxa: +a.taxa, juros_mensais: true });
+        r.taxaDe = "juros";
       }
       cdbs.push(r.cdb);
       lidos.push({ inv, r, g: conhecidas[inv.id] });
@@ -2519,7 +2552,8 @@ window.VENC = (function () {
         if (rf === null) continue;
         r.cdb.taxa = Math.round(rf * 1e6) / 1e6;
         r.taxaDe = "vencimento";
-        // e a compra, de tras para a frente: o saldo cresce pela taxa desde o aplicado
+        // e a compra, de tras para a frente: o saldo cresce pela taxa desde o aplicado (refeita a cada
+        // leitura, nao a gravada: antes de a corretora conferir, a data saiu da taxa do papel)
         const P = +r.cdb.valor_aplicado, B = +inv.amount;
         if (P > 0 && B > P && !r.cdb.data_aplicacao) {
           const n = Math.round(252 * Math.log(B / P) / Math.log(1 + rf));
@@ -2536,9 +2570,9 @@ window.VENC = (function () {
     let estimadas = 0;
     for (const { inv, r, g } of lidos) {
       if (r.cdb.data_aplicacao) continue;
-      // custo certo, somado de compras de idades diferentes: o IR vem de mais de uma faixa, e nao confere nada
-      const c = compraPluggy(inv), varias = (g && g.somada) || (c && c.n > 1 && c.limpa && !c.dia && !c.emParte);
-      const d = (g && g.data_aplicacao) || estimarAplicacao(r.cdb, varias ? Object.assign({}, inv, { taxes: 0 }) : inv, cdi);
+      const c = compraPluggy(inv), lotes = (c ? c.limpa && c.lotes : g && g.lotes) || null;      // (os de g so valem com o custo dela)
+      if (lotes && g && g.juros_mensais) r.cdb.juros_mensais = true;
+      const d = (g && g.data_aplicacao) || estimarAplicacao(r.cdb, inv, cdi, lotes);
       if (d) { r.cdb.data_aplicacao = d; estimadas++; }
     }
     // os que ja venceram (ou sairam antes)
@@ -2547,7 +2581,7 @@ window.VENC = (function () {
     for (const inv of brutosResg) {
       const x = resgatadoPluggy(inv, inv.conector, !!confere[inv.conector || ""], gravadas[inv.id], hoje);
       if (!x) continue;
-      if (x.falta) { faltam.push(x.falta); if (inv.id) semCompra[inv.id] = x.falta; continue; }
+      if (!x.cdb) { if (x.falta) faltam.push(x.falta); if (inv.id) semCompra[inv.id] = x.falta || null; continue; }
       resgatados.push(x.cdb);
       if (x.taxaDe === "exata") exatos++;
     }
@@ -2636,10 +2670,11 @@ window.VENC = (function () {
   // sem a compra: vira guardado com o que ja se sabia dele, em vez de sumir. Com a compra, rende
   // dela; sem ela, ficam o saldo e o dia em que foi visto, que deixam projetar o que caiu na conta.
   // Quem manda e o dia de hoje, nao o da posicao: no domingo ela e de sexta, e o que venceu no
-  // sabado sumia do banco (13/12/2026). Quem saiu antes do vencimento vai ate o dia que a leitura achou.
+  // sabado sumia do banco (13/12/2026). Quem saiu antes do vencimento vai ate o dia que a leitura achou
+  // ou, se ela nao achou nenhum (null), ate a ultima vez em que o app o viu.
   function vencidosQueSumiram(antigos, lido, hoje) {
     const vieram = lido.cdbs.concat(lido.resgatados), ids = new Set(vieram.map(c => c.externo_id)), responderam = new Set(vieram.map(c => c.instituicao));
-    const fim = c => (lido.semCompra || {})[c.externo_id] || c.vencimento;
+    const fim = c => { const t = (lido.semCompra || {})[c.externo_id]; return t === null ? c.data_posicao : t || c.vencimento; };
     return (antigos || []).filter(c => c.origem === "pluggy" && c.externo_id && responderam.has(c.instituicao) && !ids.has(c.externo_id) && fim(c) <= hoje)
       .map(c => Object.assign({}, c, { vencimento: fim(c), resgate: fim(c) }, temCompraT(c) ? { data_posicao: fim(c), saldo_liquido: 0 } : null));
   }
