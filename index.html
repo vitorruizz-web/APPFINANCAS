@@ -7949,7 +7949,7 @@ function blocoRendReal(){
   // a comparacao vem primeiro (no celular e o que cabe sem rolar de lado); as duas partes
   // do realizado -- FIIs e renda fixa -- ficam no fim
   let h = '<thead><tr><th>Mês</th><th>Previstos</th><th class="colsep">Realizados</th><th>Diferença</th><th>%</th>' +
-    '<th class="colsep">FIIs</th><th>Renda fixa</th></tr></thead><tbody>';
+    '<th class="colsep">FIIs</th><th>Renda fixa</th><th class="colsep">% do patrimônio</th><th>No plano</th></tr></thead><tbody>';
   for (const l of r.linhas){
     const fut = l.situacao === "futuro";
     // "·" = nao se aplica (mes que nao chegou); "—" = falta o dado
@@ -7962,13 +7962,18 @@ function blocoRendReal(){
       (l.conta
         ? '<td class="' + cor(l.dif) + '">' + esc(fmtsin(l.dif)) + '</td><td class="' + cor(l.dif) + '">' + (l.pct === null ? "·" : fmtpct(l.pct)) + '</td>'
         : '<td class="z">' + (l.situacao === "atual" ? "em curso" : "·") + '</td><td class="z">·</td>') +
-      v(l.fii, "colsep") + v(l.rf, "", ast(l.parcial)) + '</tr>';
+      v(l.fii, "colsep") + v(l.rf, "", ast(l.parcial)) +
+      (l.pctPat !== null ? '<td class="colsep">' + pctTxt(l.pctPat * 100) + '</td>'
+        : l.situacao === "fechado" ? '<td class="colsep vaz">—</td>' : '<td class="colsep z">·</td>') +
+      '<td class="d3">' + (l.planoPat === null ? "·" : pctTxt(l.planoPat * 100)) + '</td></tr>';
   }
   h += '<tr class="tot"><td>Acumulado</td><td>' + esc(fmtn(r.previsto)) + '</td>' +
     '<td class="colsep">' + esc(fmtn(r.realizado)) + ast(r.parcial) + '</td>' +
     '<td class="' + cor(r.dif) + '">' + (r.dif === null ? "·" : esc(fmtsin(r.dif))) + '</td>' +
     '<td class="' + cor(r.dif) + '">' + (r.pct === null ? "·" : fmtpct(r.pct)) + '</td>' +
-    '<td class="colsep">' + esc(fmtn(r.fii)) + '</td><td>' + esc(fmtn(r.rf)) + ast(r.parcial) + '</td></tr>';
+    '<td class="colsep">' + esc(fmtn(r.fii)) + '</td><td>' + esc(fmtn(r.rf)) + ast(r.parcial) + '</td>' +
+    '<td class="colsep">' + (r.pctPat === null ? "·" : pctTxt(r.pctPat * 100)) + '</td>' +
+    '<td>' + (r.planoPat === null ? "·" : pctTxt(r.planoPat * 100)) + '</td></tr>';
   const fechados = r.linhas.filter(l => l.situacao === "fechado"), resg = estado.cdbsResgatados || [];
   const avisos = [];
   if (!x.catFii) avisos.push("Os FIIs não entram: falta a categoria de receita Dividendos (Ajustes → Categorias), onde a aba Dividendos guarda o que você aponta.");
@@ -7979,6 +7984,10 @@ function blocoRendReal(){
   avisos.push("Previstos = as receitas Rendimentos e Dividendos do plano no mês. É só comparação: não muda a projeção.");
   avisos.push("O acumulado soma só os meses fechados com os FIIs apontados e a renda fixa calculada, para comparar igual com " +
     "igual; o mês em curso mostra o que já rendeu, sem comparar. Rendeu abaixo do plano: cor de alerta.");
+  avisos.push("% do patrimônio = o realizado do mês dividido pelo patrimônio apurado no fim do mês anterior; no plano, o previsto " +
+    "dividido pelo saldo inicial do plano. O acumulado junta os meses um sobre o outro, só os que têm %. " +
+    (x.o.desde ? "Começa em " + rotuloL(x.o.desde + "-01") + ": antes, faltam títulos que já venceram."
+               : "Começa no mês em que vencer o primeiro título desta Carteira."));
   if (x.catFii && fechados.some(l => l.fii === null))
     avisos.push("FIIs “—”: mês sem lançamento na aba Dividendos (zero lançado também conta).");
   if (fechados.some(l => l.rf === null) && (estado.cdbs.length || resg.length))
@@ -9591,12 +9600,15 @@ function abaRendRealizado(){
   const ano = anoRealizado(), r = ctxRendReal().c;
   const ou = (v, forte) => v === null ? null : M(v, forte);
   const linhas = r.linhas.map(l => [T(rotulo(l.comp) + (l.situacao === "atual" ? " (em curso)" : "") + (l.parcial ? " (parcial)" : "")),
-    M(l.previsto), ou(l.realizado, l.conta), ou(l.dif), l.pct === null ? null : P2(l.pct), ou(l.fii), ou(l.rf)]);
+    M(l.previsto), ou(l.realizado, l.conta), ou(l.dif), l.pct === null ? null : P2(l.pct), ou(l.fii), ou(l.rf),
+    l.pctPat === null ? null : P2(l.pctPat), l.planoPat === null ? null : P2(l.planoPat)]);
   linhas.push([T("Acumulado (meses fechados)" + (r.parcial ? " (parcial)" : ""), true), M(r.previsto, true), M(r.realizado, true),
-    r.dif === null ? null : M(r.dif, true), r.pct === null ? null : P2(r.pct), M(r.fii, true), M(r.rf, true)]);
+    r.dif === null ? null : M(r.dif, true), r.pct === null ? null : P2(r.pct), M(r.fii, true), M(r.rf, true),
+    r.pctPat === null ? null : P2(r.pctPat), r.planoPat === null ? null : P2(r.planoPat)]);
   return { nome: "Rendimentos " + ano,
     colunas: [{t:"Mês",largura:22},{t:"Previstos",largura:16},{t:"Realizados",largura:16},{t:"Diferença",largura:15},
-              {t:"%",largura:9},{t:"FIIs",largura:14},{t:"Renda fixa (" + (rrLiquido ? "líquida" : "bruta") + ")",largura:20}],
+              {t:"%",largura:9},{t:"FIIs",largura:14},{t:"Renda fixa (" + (rrLiquido ? "líquida" : "bruta") + ")",largura:20},
+              {t:"% do patrimônio",largura:16},{t:"% no plano",largura:12}],
     linhas: linhas };
 }
 function abaCompromissos(){
