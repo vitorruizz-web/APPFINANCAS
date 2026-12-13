@@ -75,16 +75,23 @@ function lerItens(s) {
 const BANCARIA = { CDB: 1, RDB: 1, LC: 1, LCI: 1, LCA: 1 };
 // A taxa que a Pluggy manda e a da EMISSAO do titulo. Quem comprou no mercado
 // secundario rende a taxa da COMPRA -- e so a data e o valor da compra permitem
-// chegar nela. Vem das movimentacoes de cada investimento (1 pedido por titulo;
-// o limite da Pluggy e 360/min por rota).
+// chegar nela. Vem das movimentacoes de cada investimento (1 pedido por titulo).
+// O limite da Pluggy e por MINUTO (360 por rota) e a carteira ja passa dele: no 429,
+// espera cada vez mais ate o minuto virar (ou o que o Retry-After pedir). Desistir antes
+// deixava os ultimos da fila sem a compra (visto em 13/12/2026).
+// `ate` = quando a funcao para de esperar: ela tem 150 s no Supabase.
 const esperar = (ms) => new Promise((ok) => setTimeout(ok, ms));
-async function movimentosDe(x, h) {
+const ESPERAS = [2, 5, 10, 20, 30];
+const PRAZO = 100000;
+async function movimentosDe(x, h, ate) {
   try {
     let r;
-    for (let tentativa = 0; tentativa < 3; tentativa++) {     // 429: a Pluggy pediu calma
+    for (let t = 0; ; t++) {
       r = await fetch(API + "/investments/" + encodeURIComponent(x.id) + "/transactions?pageSize=500", { headers: h });
       if (r.status !== 429) break;
-      await esperar(1500 * (tentativa + 1));
+      const ms = 1000 * (+r.headers.get("Retry-After") || ESPERAS[Math.min(t, ESPERAS.length - 1)]);
+      if (Date.now() + ms > ate) return null;
+      await esperar(ms);
     }
     if (!r.ok) return null;
     const p = await r.json();
@@ -98,17 +105,17 @@ async function movimentosDe(x, h) {
 }
 // Tambem os resgatados/vencidos do ultimo ano: o que renderam ate sair entra no
 // "quanto rendeu por mes" (o saldo deles vem zerado; a compra e o resgate, nao).
-async function comMovimentos(lista, h) {
+async function comMovimentos(lista, h, ate) {
   const corte = Date.now() - 400 * 86400000;
   const alvo = lista.filter((x) => BANCARIA[String(x.subtype || "").toUpperCase()] &&
     ((x.status !== "TOTAL_WITHDRAWAL" && +x.balance > 0) || Date.parse(x.dueDate || "") >= corte));
   let i = 0;
-  const trabalhador = async () => { while (i < alvo.length) { const x = alvo[i++]; x.movimentos = await movimentosDe(x, h); } };
+  const trabalhador = async () => { while (i < alvo.length) { const x = alvo[i++]; x.movimentos = await movimentosDe(x, h, ate); } };
   await Promise.all([1, 2, 3, 4, 5, 6].map(trabalhador));
 }
 
 async function tratar(req) {
-  const cab = cors(req);
+  const cab = cors(req), ate = Date.now() + PRAZO;
   const responder = (corpo, status) => new Response(JSON.stringify(corpo),
     { status: status || 200, headers: Object.assign({ "Content-Type": "application/json" }, cab) });
   if (req.method === "OPTIONS") return new Response("ok", { headers: cab });
@@ -164,7 +171,7 @@ async function tratar(req) {
           for (const x of p.results || []) doItem.push(enxuto(x, item.conector));
           if (pagina >= (p.totalPages || 1)) break;
         }
-        await comMovimentos(doItem, h);
+        await comMovimentos(doItem, h, ate);
         saida.investimentos.push(...doItem);
       }
     } catch (e) {

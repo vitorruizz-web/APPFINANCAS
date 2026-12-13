@@ -202,17 +202,27 @@ const corpo = async r => { try { return await r.json(); } catch (e) { return nul
   r = await HANDLER(req("POST", undefined, TOKEN("u1")));
   ok(!chamadas.some(x => /investments\/velho\//.test(x.url)), "resgatado ha mais de 400 dias: nem pede as movimentacoes");
   PAGINAS["it-mp1"][0].pop();
-  // 429: espera e tenta de novo (sao ~1 pedido por titulo; o limite e 360/min)
-  let vezes429 = 0;
-  const fetchAntes = window.fetch;
-  window.fetch = async (url, opts) => {
-    if (/investments\/e\/transactions/.test(String(url)) && vezes429 < 1) { vezes429++; return new Response('{"message":"calma"}', { status: 429 }); }
-    return fetchAntes(url, opts);
+  // 429: o limite da Pluggy e por MINUTO (360 por rota, ~1 pedido por titulo). Espera cada vez mais, ate
+  // o minuto virar -- desistir antes deixava os ultimos da fila sem a compra. Relogio de mentira.
+  const fetchAntes = window.fetch, timerAntes = window.setTimeout, agoraAntes = Date.now;
+  const com429 = async (ate, cab) => {          // a Pluggy recusa as movimentacoes de "e" ate `ate` ms depois do comeco
+    const t0 = agoraAntes(), esperas = [];
+    let passou = 0;
+    Date.now = () => t0 + passou;
+    window.setTimeout = (f, ms) => { esperas.push(ms); passou += ms; return timerAntes(f, 0); };
+    window.fetch = async (url, opts) => /investments\/e\/transactions/.test(String(url)) && passou < ate
+      ? new Response('{"message":"calma"}', { status: 429, headers: cab || {} }) : fetchAntes(url, opts);
+    const resp = await corpo(await HANDLER(req("POST", undefined, TOKEN("u1"))));
+    window.fetch = fetchAntes; window.setTimeout = timerAntes; Date.now = agoraAntes;
+    const m = id => resp.investimentos.find(i => i.id === id).movimentos;
+    return { esperas: esperas, e: m("e"), f: m("f"), passou: passou };
   };
-  r = await HANDLER(req("POST", undefined, TOKEN("u1")));
-  c = await corpo(r);
-  window.fetch = fetchAntes;
-  ok(vezes429 === 1 && Array.isArray(c.investimentos.find(i => i.id === "e").movimentos), "429 na movimentacao: espera e tenta de novo");
+  let q = await com429(60000);
+  igual([q.esperas, q.e], [[2000, 5000, 10000, 20000, 30000], []], "429 por um minuto inteiro: insiste ate passar e traz as movimentacoes");
+  q = await com429(5000, { "Retry-After": "7" });
+  igual([q.esperas, q.e], [[7000], []], "quando a Pluggy diz quanto esperar (Retry-After), e isso que espera");
+  q = await com429(1e9);
+  ok(q.e === null && Array.isArray(q.f) && q.passou <= 100000, "429 sem fim: desiste desse titulo antes de estourar o tempo da funcao, e os outros seguem (esperou " + q.passou / 1000 + " s)");
   ENV.PLUGGY_ITEM_IDS = "it-mp1,it-mp2";
   r = await HANDLER(req("POST", undefined, TOKEN("u1")));
   c = await corpo(r);
