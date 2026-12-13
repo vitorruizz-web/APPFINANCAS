@@ -166,7 +166,8 @@ async function tratar(req) {
         for (let pagina = 1; pagina <= 20; pagina++) {
           const rv = await fetch(API + "/investments?itemId=" + encodeURIComponent(id) +
                                  "&type=FIXED_INCOME&pageSize=500&page=" + pagina, { headers: h });
-          if (!rv.ok) { item.erro = "investimentos HTTP " + rv.status; break; }
+          // pela metade nao vai: o app apagaria os titulos das paginas que faltam
+          if (!rv.ok) { item.erro = "investimentos HTTP " + rv.status; doItem.length = 0; break; }
           const p = await rv.json();
           for (const x of p.results || []) doItem.push(enxuto(x, item.conector));
           if (pagina >= (p.totalPages || 1)) break;

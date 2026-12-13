@@ -185,6 +185,15 @@ const corpo = async r => { try { return await r.json(); } catch (e) { return nul
   ok(r.status === 200 && c.itens[1].erro === "item HTTP 404" && c.investimentos.length === 3,
      "item inexistente: aparece o erro dele e o outro segue");
 
+  // so a primeira pagina veio: mandar a carteira pela metade faria o app apagar o resto dela
+  const fetchInteiro = window.fetch;
+  window.fetch = async (url, opts) => /itemId=it-xp.*&page=2/.test(String(url)) ? new Response("{}", { status: 500 }) : fetchInteiro(url, opts);
+  ENV.PLUGGY_ITEM_IDS = "it-xp,it-btg";
+  c = await corpo(await HANDLER(req("POST", undefined, TOKEN("u1"))));
+  window.fetch = fetchInteiro;
+  igual([c.itens[0].erro, c.investimentos.map(i => i.id)], ["investimentos HTTP 500", ["d"]],
+        "pagina que falha: a corretora vai sem titulo nenhum e com o erro (o app mantem a posicao dela)");
+
   // ---------------------------------------------------------------- Meu Pluggy: rotulo da corretora
   // Pelo Meu Pluggy todo item se chama "MeuPluggy": o rotulo no segredo da o nome da corretora.
   chamadas.length = 0;

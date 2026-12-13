@@ -2649,9 +2649,14 @@ window.VENC = (function () {
     const liquida = c => {
       const v = vida(c), n = v ? du(v[0], v[1]) : 0;
       if (!n || (c.indexador !== "pre" && !degraus)) return null;
-      // a faixa do IR e a do dia em que o dinheiro cai, como no valor do vencimento
-      const al = c.isento_ir ? 0 : c.data_aplicacao ? aliquotaIR(proxUtil(v[1]) - v[0]) : ctx.irPresumido;
-      return Math.pow(1 + (fator(c, v[0], v[1], degraus) - 1) * (1 - al), 252 / n) - 1;
+      // a faixa do IR e a do dia em que o dinheiro cai, como no valor do vencimento -- e quem paga
+      // juros todo mes desconta o de cada juro, mais alto no comeco
+      const cai = (a, b) => 1 + (fator(c, a, b, degraus) - 1) *
+        (1 - (c.isento_ir ? 0 : c.data_aplicacao ? aliquotaIR(proxUtil(b) - v[0]) : ctx.irPresumido));
+      const ds = c.juros_mensais ? datasCupom(v[1], v[0]) : v;
+      let f = 1;
+      for (let i = 1; i < ds.length; i++) f *= cai(Math.max(ds[i - 1], v[0]), ds[i]);
+      return Math.pow(f, 252 / n) - 1;
     };
     const venceu = [], aplicado = [];
     let semData = 0;
@@ -5978,9 +5983,11 @@ function sincronizarPluggy(manual){
         cdi: deg ? { degraus: deg, desde: cdiDesde(), ate: taxas.cdiData } : null,
         anteriores: (prefVenc().regra === REGRA_PLUGGY ? estado.cdbs : []).concat(estado.cdbsResgatados || []) });
       const mantidos = manterQuemFalhou(lido);
+      // corretora que nao respondeu: o "completo desde" dela, so a ultima leitura boa sabe
+      const historico = (mantidos.length && historicoVenc()) || lido.historico;
       const sumidos = VENC.vencidosQueSumiram(estado.cdbs, lido, hojeISO()).map(semIds);
       sincInfo = { em: new Date().toISOString(), regra: REGRA_PLUGGY, itens: lido.itens, avisos: lido.avisos, taxas: lido.taxas, n: lido.cdbs.length,
-                   mantidos: [...new Set(mantidos.map(c => c.instituicao))], historico: lido.historico, erro: null };
+                   mantidos: [...new Set(mantidos.map(c => c.instituicao))], historico, erro: null };
       const todos = lido.cdbs.concat(mantidos, lido.resgatados, sumidos);
       if (!lido.cdbs.length && !mantidos.length){
         sincInfo.erro = "o Open Finance não devolveu nenhum título de renda fixa bancária";
@@ -5989,7 +5996,7 @@ function sincronizarPluggy(manual){
       }
       if (!(await gravarPosicao(todos, lido.posicao || hojeISO()))){ sincInfo.erro = "não gravou a posição"; return false; }
       // a fonte e o "completo desde" ficam no banco: o celular le daqui sem sincronizar
-      estado.settings.venc = Object.assign(prefVenc(), { fonte: "pluggy", historico: lido.historico, regra: REGRA_PLUGGY });
+      estado.settings.venc = Object.assign(prefVenc(), { fonte: "pluggy", historico, regra: REGRA_PLUGGY });
       gravarPrefs().catch(() => {});
       if (manual){
         toast("Sincronizado: " + lido.cdbs.length + " títulos" +
@@ -6606,7 +6613,8 @@ function avisosPeriodo(r, completo){
 const COMO_LER_PERIODO = [
   ["Vencimentos", "o que caiu na conta com os títulos que venceram no mês, já sem o IR (juros mensais: principal + " +
     "último juro; os juros dos meses do meio estão no Calendário)."],
-  ["Aplicações", "o valor aplicado nos títulos comprados no mês, pela data da compra."],
+  ["Aplicações", "o valor aplicado nos títulos comprados no mês, pela data da compra. Quando ela não aparece no Open " +
+    "Finance, ou foi feita em mais de um dia, a data é estimada pelo crescimento do saldo."],
   ["% ao ano", "quanto cada título rende por ano, já sem o IR, da compra ao vencimento. É a média de cada lado, ponderada " +
     "pelo valor. No prefixado vem da taxa do papel; no pós-fixado, do CDI que valeu até aqui e da curva das Premissas " +
     "daqui em diante. O IR é o do prazo de cada título; LCI e LCA não pagam, e por isso entram com a taxa cheia (ex.: um " +
@@ -7056,7 +7064,10 @@ function ligarAcoesVenc(el){
   };
   if (q("v-taxas")) q("v-taxas").onclick = () => {
     toast("Buscando no Banco Central…");
-    buscarTaxas(true).then(() => { agendaCache = null; render(); toast("Taxas atualizadas"); })
+    // em dia = o CDI e a Selic chegaram agora (o Focus e de outro servidor, e sozinho nao basta)
+    buscarTaxas(true).then(t => { agendaCache = null; render();
+      toast(t.buscado && Date.now() - Date.parse(t.buscado) < 5 * 60 * 1000 ? "Taxas atualizadas"
+        : "O Banco Central respondeu só em parte. Tente de novo daqui a pouco"); })
       .catch(e => toast("O Banco Central não respondeu: " + e.message));
   };
 }

@@ -1169,6 +1169,18 @@ function fim(){
   const nS = du("2026-02-16", "2026-08-15"), lS = PER([], [psab], ctxP(), { de:"2026-08", ate:"2026-08" }).titulos.venceu[0];
   perto(lS.liquidaAA, liqDe(Math.pow(1.12, nS / 252), nS, 0.20), "o IR conta ate o dia em que o dinheiro cai", 1e-9);
   perto(Math.pow(lS.valor / 1000, 252 / nS) - 1, lS.liquidaAA, "... e a taxa leva do aplicado ao que caiu na conta", 1e-9);
+  // juros todo mes: cada juro paga o IR do dia em que cai (22,5% no comeco), entao rende menos por ano do que
+  // o que acumula. Confere com a taxa interna de retorno dos pagamentos, calculada aqui a parte
+  const jmDe = extra => Object.assign({ nome:"CDB JM", indexador:"pre", taxa:0.15, vencimento:"2028-09-15", saldo_liquido:1000, valor_bruto:1000,
+    data_posicao:"2026-12-11", data_aplicacao:"2026-03-16", valor_aplicado:1000, juros_mensais:true }, extra || {});
+  const paga = []; for (let k = 1; k <= 30; k++) paga.push(V.iso(Date.UTC(2026, 2 + k, 15) / 864e5));
+  const tir = fl => { let lo = 0, hi = 1; for (let i = 0; i < 80; i++) { const m = (lo + hi) / 2; if (fl.reduce((s, x) => s + x[1] / Math.pow(1 + m, x[0] / 252), 0) > 1) lo = m; else hi = m; } return lo; };
+  const fluxo = isento => paga.map((x, i) => { const al = isento ? 0 : V.aliquotaIR(V.proxUtil(d(x)) - d("2026-03-16"));
+    return [du("2026-03-16", x), (Math.pow(1.15, du(i ? paga[i - 1] : "2026-03-16", x) / 252) - 1) * (1 - al) + (i === 29 ? 1 : 0)]; });
+  const aaDe = c => PER([c], [], ctxP(), { de:"2026-03", ate:"2026-03" }).titulos.aplicado[0].liquidaAA;
+  perto(aaDe(jmDe()), tir(fluxo(false)), "juros mensais, 15% por dois anos e meio: " + (100 * tir(fluxo(false))).toFixed(1) + "% ao ano sem o IR", 1e-3);
+  ok(aaDe(jmDe({ juros_mensais: false })) - aaDe(jmDe()) > 0.006, "... abaixo do mesmo papel que so paga no fim");
+  perto(aaDe(jmDe({ isento_ir: true })), 0.15, "... e LCI com juros mensais rende a propria taxa", 1e-9);
   const pz = t => ({ nome:"CDB Z" + t, indexador:"pre", taxa:t, vencimento:"2028-12-15", saldo_liquido:0, valor_bruto:0, data_posicao:"2026-11-20",
                      data_aplicacao:"2026-12-15", valor_aplicado:null });
   const Pz = PER([pz(0.10), pz(0.14)], [], ctxP(), { de:"2028-12", ate:"2028-12" }).venceu;
