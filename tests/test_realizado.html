@@ -140,7 +140,8 @@ function fim(){
   const S = (p, o, r) => R.sobrePatrimonio(p || pat(), r || rp, oP(o));
   const s = S(), soma6 = [10400, 10600, 10800, 11000, 11300, 11600].map(b => 130 / b);
   igual([s.de, s.ate, s.meses.length], ["2026-03-01", "2026-08-01", 6], "os 6 ultimos meses fechados e completos");
-  igual(Object.keys(s.meses[0]), ["comp", "pct", "plano", "realizado", "fii", "rf"], "o que cada mes traz");
+  igual(Object.keys(s.meses[0]), ["comp", "pct", "plano", "realizado", "fii", "rf", "base"], "o que cada mes traz");
+  igual(s.meses.map(x => x.base), [10400, 10600, 10800, 11000, 11300, 11600], "base = o apurado do fim do mes anterior");
   lista([s.meses[5].pct * 1e4, s.meses[5].plano * 1e4, s.meses[5].realizado, s.meses[5].fii, s.meses[5].rf], [1e4 * 130 / 11600, 1e4 * 100 / 11750, 130, 50, 80], "agosto");
   exato(s.pct, composto(soma6), "acumulado composto"); ok(s.pct > soma6.reduce((a, x) => a + x, 0), "... maior que a soma");
   exato(s.plano, composto(plan.slice(3, 9).map(b => 100 / b)), "o plano nos mesmos meses");

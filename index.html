@@ -226,6 +226,25 @@ nav button.on svg{stroke-width:1.9}
 .fatos .pe .lnk{font:inherit;color:inherit;background:none;border:0;cursor:pointer;text-align:left;
   padding:10px 0;margin:-10px 0;text-decoration:underline dotted var(--ink-3);text-underline-offset:4px}
 .fatos .pe .lnk:hover{color:var(--ink)}
+/* rendimento do patrimonio (Resumo): o % do mes tocado em destaque, uma barra por mes (do
+   zero) e tres caixas. O mes em destaque e ouro, a cor do realizado; os outros, neutros */
+.rp-topo{flex:1 1 100%;padding:14px 14px 0}
+.rp-topo .k{font-size:12.5px;color:var(--ink-2);line-height:1.4}
+.rp-topo .pct{font-family:var(--serif);font-size:40px;line-height:1.1;letter-spacing:-.01em;
+  font-variant-numeric:normal;margin:4px 0 2px}
+.rp-topo .cap{font-size:13.5px;color:var(--ink-2);line-height:1.5}
+.rp-topo .cap b{color:var(--ink);font-weight:500}
+.rp-bar{flex:1 1 100%;display:flex;align-items:flex-end;padding:18px 8px 14px}
+.rp-c{flex:1 1 0;min-width:44px;display:flex;flex-direction:column;align-items:center;font-size:12px;color:var(--ink-2)}
+.rp-c i{width:24px;margin-top:6px;border-radius:4px 4px 0 0;background:var(--ink-3);opacity:.75;transition:background .15s}
+.rp-c span:last-child{width:100%;text-align:center;border-top:1px solid var(--line-2);padding-top:6px}
+.rp-c:hover{color:var(--ink)} .rp-c:hover i{opacity:1}
+.rp-c[aria-pressed="true"]{color:var(--ink);font-weight:600}
+.rp-c[aria-pressed="true"] i{background:var(--ouro);opacity:1}
+.rp .fato{flex:1 1 0;padding:12px 10px 11px 14px}
+.rp .pe .lnk{padding:13px 0;margin:-13px 0}
+/* no celular "Acima da inflação" ocupa duas linhas: os outros rótulos descem para os valores alinharem */
+@media (max-width:520px){ .rp .fato .k{min-height:2.6em;display:flex;align-items:flex-end} }
 
 .nota{
   margin:22px 0 0;padding:15px 16px;border-radius:var(--r);
@@ -1176,7 +1195,8 @@ window.REALIZADO = (function () {
     for (const x of o.ipca || []) porMes[x.mes] = +x.v / 100;
     for (const x of l) { const v = porMes[x.comp.slice(0, 7)]; if (!isFinite(v)) break; com.push(v); }
     const ipca = com.length ? composto(com) : null;
-    return { meses: l.map(x => ({ comp: x.comp, pct: x.pctPat, plano: x.planoPat, realizado: x.realizado, fii: x.fii, rf: x.rf })),
+    return { meses: l.map(x => ({ comp: x.comp, pct: x.pctPat, plano: x.planoPat, realizado: x.realizado, fii: x.fii, rf: x.rf,
+                                  base: x.base })),
              de: l[0].comp, ate: l[l.length - 1].comp, pct: composto(l.map(x => x.pctPat)), plano: planoComposto(l),
              rendeu: rendeu, cresceu: cresceu, fatia: cresceu > 0 ? rendeu / cresceu : null,
              ipca: ipca, ipcaAte: com.length ? l[com.length - 1].comp : null,
@@ -4077,7 +4097,7 @@ function renderResumo(){
     painelResumo(ult, fechados);
 
   el.innerHTML = avisoTravado() + avisoConexao() + avisoFGC() +
-    '<div class="col-a">' + heroi + leitura() + '</div>' +
+    '<div class="col-a">' + heroi + cartaoRendPat() + leitura() + '</div>' +
     '<div class="col-b">' +
       '<div class="hdr"><h2>Mês a mês</h2>' +
         '<span class="seg" id="seg-ano">' + anos.map(a =>
@@ -4090,11 +4110,84 @@ function renderResumo(){
 
   desenharArco();
   desenharCombo(anoSel);
+  ligarRendPat(el);
   el.querySelectorAll("#seg-ano button").forEach(b => b.onclick = () => { anoSel = b.dataset.a; render(); });
   el.querySelectorAll("[data-comp]").forEach(b => {
     b.onclick = () => folhaMes(b.dataset.comp);
     b.onkeydown = ev => { if (ev.key === "Enter") folhaMes(b.dataset.comp); };
   });
+}
+
+// ------------------------------------------------------------ rendimento do patrimonio
+// Quanto o patrimonio rendeu (renda fixa ja sem o IR + FIIs recebidos, sobre o apurado do
+// fim do mes anterior), nos ultimos meses completos. A conta e do REALIZADO.sobrePatrimonio;
+// a regua e a inflacao e o plano, nao o CDI. Disfarcado nao aparece: entregaria que ha
+// investimentos, como o aviso do FGC.
+let rpMes = null;                         // o mes tocado, so na sessao (null = o ultimo)
+const temRendaFixa = () => estado.cdbs.length + (estado.cdbsResgatados || []).length > 0;
+function rendPat(){
+  if (disfarce || !temRendaFixa()) return null;
+  const x = opcoesRend(true), s = REALIZADO.sobrePatrimonio(proj, x.rend.meses, Object.assign(x.o, { ipca: taxas.ipca }));
+  return s && Object.assign(s, { mes: s.meses.find(m => m.comp === rpMes) || s.meses[s.meses.length - 1], desde: x.o.desde, hist: x.hist });
+}
+const topoRendPat = m => '<div class="k">Rendimento do patrimônio · ' + rotuloL(m.comp) + '</div>' +
+  '<div class="pct">' + pctTxt(m.pct * 100) + '</div>' +
+  '<div class="cap"><b>R$ ' + esc(fmtn0(m.realizado)) + '</b> no mês, já sem o IR' +
+    (m.plano === null ? '' : ' · plano: ' + pctTxt(m.plano * 100)) + '</div>';
+function cartaoRendPat(){
+  const s = rendPat();
+  if (!s) return "";
+  const l = s.meses, max = Math.max.apply(null, l.map(m => m.pct)), mesDe = c => MESES[+c.slice(5, 7) - 1];
+  const faixa = l.length === 1 ? rotulo(s.ate) : s.de.slice(0, 4) === s.ate.slice(0, 4)
+    ? mesDe(s.de).replace(/^./, c => c.toUpperCase()) + " a " + mesDe(s.ate) : rotulo(s.de) + " a " + rotulo(s.ate);
+  // o IPCA sai no meio do mes seguinte: ate la a comparacao vai ate o mes que ja tem
+  const ate = s.ipcaAte && s.ipcaAte !== s.ate ? "até " + mesDe(s.ipcaAte) : "";
+  const cem = s.fatia === null ? "" : s.fatia > 1 ? "Todo o crescimento do patrimônio veio do rendimento."
+    : "De cada R$ 100 que o patrimônio cresceu, <b>R$ " + Math.round(s.fatia * 100) + "</b> vieram do rendimento.";
+  return '<div class="fatos rp">' +
+    '<div class="rp-topo" aria-live="polite" aria-atomic="true">' + topoRendPat(s.mes) + '</div>' +
+    (l.length < 2 ? '' : '<div class="rp-bar" role="group" aria-label="Rendimento do patrimônio por mês: toque num mês para ver">' +
+      l.map(m => '<button type="button" class="rp-c" data-rp="' + m.comp + '" aria-pressed="' + (m === s.mes) + '" aria-label="' +
+        rotuloL(m.comp) + ': ' + pctTxt(m.pct * 100) + '"><span>' + pctTxt(m.pct * 100) + '</span>' +
+        '<i style="height:' + Math.max(2, Math.round(92 * m.pct / max) || 0) + 'px"></i><span>' + mesDe(m.comp) + '</span></button>').join("") + '</div>') +
+    tile(faixa, pctTxt(s.pct * 100), s.plano === null ? "" : "plano: " + pctTxt(s.plano * 100)) +
+    tile("Inflação", s.ipca === null ? "—" : pctTxt(s.ipca * 100), s.ipca === null ? "sem o IPCA ainda" : ate || "IPCA") +
+    tile((s.real < 0 ? "Abaixo" : "Acima") + " da inflação", s.real === null ? "—" : pctTxt(Math.abs(s.real) * 100), ate) +
+    '<div class="pe">' + (cem ? '<span>' + cem + '</span>' : '') + '<button class="lnk" id="rp-como">Como é calculado</button></div></div>';
+}
+function ligarRendPat(el){
+  if (!disfarce && temRendaFixa()) taxasEmDia(() => aba === "resumo");        // o IPCA vem com as taxas do BC
+  const bs = [...el.querySelectorAll("[data-rp]")], como = el.querySelector("#rp-como");
+  bs.forEach(b => b.onclick = () => {
+    rpMes = b.dataset.rp;
+    bs.forEach(x => x.setAttribute("aria-pressed", x === b));
+    el.querySelector(".rp-topo").innerHTML = topoRendPat(rendPat().mes);
+  });
+  if (como) como.onclick = folhaRendPat;
+}
+function folhaRendPat(){
+  const s = rendPat();
+  if (!s) return;
+  const m = s.mes, antes = somaMes(m.comp, -1), linha = (k, v, d) => '<div' + (d ? ' class="destaque"' : '') + '><span>' + k + '</span><span>' + v + '</span></div>';
+  const faltam = s.hist && s.hist.faltam && s.hist.faltamAte >= s.de ? s.hist.faltam : 0;
+  const notas = [
+    "O acumulado junta os meses um sobre o outro, como juros sobre juros. A inflação é o IPCA dos mesmos meses" +
+      (s.ipcaAte && s.ipcaAte !== s.ate ? "; o de " + MESES_L[+s.ate.slice(5, 7) - 1] + " ainda não saiu, então a comparação vai até " +
+        MESES_L[+s.ipcaAte.slice(5, 7) - 1] : "") + ".",
+    "Rendeu um pouco mais do que isso: o que não é CDB, LCI, LCA nem FII (Tesouro, dinheiro em conta) conta no patrimônio, mas não no rendimento" +
+      (faltam ? "; e " + faltam + (faltam === 1 ? " título venceu" : " títulos venceram") + " sem a compra aparecer no Open Finance" : "") + ".",
+    "Só vale de " + rotuloL(s.desde + "-01") + " em diante: antes, faltam títulos que já venceram.",
+  ];
+  abrirFolha('<h3>Rendimento do patrimônio</h3><div class="sub">' + rotuloL(m.comp) + '</div>' +
+    '<div class="tot" style="margin-top:0">' +
+      linha("FIIs recebidos", esc(fmt(m.fii))) + linha("Renda fixa, já sem o IR", esc(fmt(m.rf))) +
+      linha("Rendeu no mês", esc(fmt(m.realizado)), true) +
+      linha("Patrimônio no fim de " + MESES_L[+antes.slice(5, 7) - 1], esc(fmt(m.base))) +
+      linha("Rendeu ÷ patrimônio", pctTxt(m.pct * 100), true) +
+      (m.plano === null ? "" : linha("No plano", pctTxt(m.plano * 100))) +
+    '</div><div class="nota fria">' + notas.map(esc).join("<br>") + '</div>' +
+    '<div class="acoes"><button class="btn plain" id="fechar">Fechar</button></div>',
+    () => { document.getElementById("fechar").onclick = fecharFolha; });
 }
 
 // O painel de situacao do Resumo: este mes (onde o plano o leva, ou onde fechou),
@@ -7816,7 +7909,8 @@ const segVisaoReal = () => '<div class="vvisao"><span class="seg larga" id="seg-
   [["desp", "Despesas"], ["rend", "Rendimentos"]].map(k =>
     '<button data-v="' + k[0] + '"' + (k[0] === realVisao ? ' class="on"' : '') + '>' + k[1] + '</button>').join("") +
   '</span></div>';
-function ctxRendReal(){
+// O que o Resumo e o Realizado passam para as contas do REALIZADO (rendimentos)
+function opcoesRend(liquido){
   const catFii = DIV.categoria(estado.categorias);
   // a renda fixa do plano: a receita de % do saldo (a "Rendimentos"), ou a que tem esse nome
   const nomeRend = c => String(c.nome || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim() === "rendimentos";
@@ -7824,10 +7918,16 @@ function ctxRendReal(){
     (c.calculo === "pct_saldo" || nomeRend(c)) && (!catFii || c.id !== catFii.id));
   const fii = catFii ? DIV.recebidos(Object.values(estado.entries).flat(), catFii.id) : {};
   const rend = rendimentoAtual(), hist = historicoVenc();
-  const c = REALIZADO.comparaRendimentos(proj, rend.meses, { ano: anoRealizado(), mesHoje: compHoje(), fii: fii,
-    catFii: catFii ? catFii.id : null, catsRf: catsRf.map(x => x.id), liquido: rrLiquido,
-    completoDesde: (hist && hist.completoDesde) || null });
-  return { catFii: catFii, catsRf: catsRf, rend: rend, hist: hist, c: c };
+  // o % do patrimonio comeca no mes do primeiro vencimento guardado: antes dele os titulos
+  // que venceram nao aparecem no Open Finance
+  const venceu = (estado.cdbsResgatados || []).map(c => c.vencimento).filter(Boolean).sort()[0];
+  return { catFii: catFii, catsRf: catsRf, rend: rend, hist: hist,
+           o: { mesHoje: compHoje(), fii: fii, catFii: catFii ? catFii.id : null, catsRf: catsRf.map(x => x.id), liquido: liquido,
+                completoDesde: (hist && hist.completoDesde) || null, desde: venceu ? venceu.slice(0, 7) : null } };
+}
+function ctxRendReal(){
+  const x = opcoesRend(rrLiquido);
+  return Object.assign(x, { c: REALIZADO.comparaRendimentos(proj, x.rend.meses, Object.assign(x.o, { ano: anoRealizado() })) });
 }
 function blocoRendReal(){
   const anos = SELETOR.anos(estado.competencias), x = ctxRendReal(), r = x.c, a = r.atual;
