@@ -5680,6 +5680,11 @@ if (!taxas || !taxas.cobCDI){
   taxas = Object.assign({}, taxas, { historico: b.pontos.concat([[b.ate, u[1]]]).map(x => ({ dia: x[0], cdi: x[1] })),
     cobCDI: [b.de, b.ate], cdi: u[1], cdiData: b.ate, buscado: null });
 }
+// A serie da Selic vai ate a proxima reuniao do Copom. A que acabou antes do ultimo CDI e velha
+// (o BC nao respondeu) e nao diz a Selic de hoje: com ela o CDI parecia ACIMA da Selic e a curva
+// do futuro subia meio ponto, calada (13/12/2026). Sem ela a curva usa CDI = Selic - 0,10.
+const semSelicVelha = t => t.metaAte && t.metaAte < t.cdiData ? Object.assign({}, t, { meta: null, selic: null, metaAte: null }) : t;
+taxas = semSelicVelha(taxas);
 const cdiDesde = () => taxas.cobCDI[0];
 let buscandoTaxas = null, taxasTentouEm = 0;
 const TAXAS_VALIDADE = 6 * 3600 * 1000;
@@ -5724,7 +5729,7 @@ function buscarTaxas(forcar){
     const novo = Object.assign({}, taxas);
     let chegou = false;
     const guardar = () => {
-      chegou = true; taxas = Object.assign({}, novo);
+      chegou = true; taxas = semSelicVelha(Object.assign({}, novo));
       try { localStorage.setItem("fin_taxas_bcb", JSON.stringify(taxas)); } catch (e){}
     };
     // o Focus e de outro servidor: vai junto com a fila do BC

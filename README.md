@@ -89,8 +89,9 @@ O CDI que já valeu vem **junto com o app** (`VENC.CDI_BASE`, só os dias em que
 com a data em que a tabela foi tirada); o BC só completa daí em diante, em pedaços de até um
 ano. Sem isso, um pedaço que não chegasse deixava um ano sem CDI e as taxas de compra saíam
 erradas. A série guarda até que dia cada pedaço foi conferido (`VENC.pedacosTaxa` /
-`VENC.juntarTaxa`): pedaço que falhou fica por pedir, nunca vira "sem mudança". A inflação do
-cartão do Resumo é o IPCA (SGS 433). A busca mora no bloco `/*<taxas>*/`, testada em
+`VENC.juntarTaxa`): pedaço que falhou fica por pedir, nunca vira "sem mudança". Pela mesma razão,
+a Selic guardada que acabou antes do último CDI sai do cache (`semSelicVelha`): sem ela vale
+CDI = Selic − 0,10. A inflação do cartão do Resumo é o IPCA (SGS 433). A busca mora no bloco `/*<taxas>*/`, testada em
 `tests/test_taxas.html` com o BC falso.
 
 **Posição direto da XP e do BTG (Open Finance).** A fonte principal é o Open Finance, via

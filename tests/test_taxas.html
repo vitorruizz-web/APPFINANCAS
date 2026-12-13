@@ -108,6 +108,24 @@ function fim(){
   await a.buscarTaxas(false);
   igual([a.cdiDesde(), curvaCerta(a.ver(), desdeBase)], ["2024-01-02", true], "... e a ponta e buscada, mesmo dentro das 6 h");
 
+  // ------------------------------------------------------------ Selic guardada velha
+  // a serie da Selic vai ate a proxima reuniao; a que acabou antes do ultimo CDI nao diz a Selic de
+  // hoje: o CDI (13,8) parecia 0,8 ACIMA dela, e o futuro inteiro subia junto
+  const fim27 = t => +(V.cdiEm(V.curvaCDI(t, "focus", H), d("2028-03-01")) * 100).toFixed(6);       // Focus: Selic de 12,5
+  a = montar(Object.assign({}, velho, { meta: [{ dia: "2024-09-02", selic: 12.5 }, { dia: "2025-02-19", selic: 13 }], selic: 13, metaAte: "2025-02-19" }),
+             n => n === 432);
+  igual([a.ver().meta, a.ver().selic, a.ver().metaAte], [null, null, null], "Selic guardada que parou no tempo: sai na hora");
+  await a.buscarTaxas(false);
+  igual([a.ver().selic, fim27(a.ver()), a.ver().buscado], [null, 12.4, null],
+        "... e, sem o BC responder, o futuro e o Focus menos o 0,10 de sempre (e a busca segue pendente)");
+  a = montar(null); await a.buscarTaxas(false);
+  igual(fim27(a.ver()), 12.4, "... o mesmo futuro de quando a Selic chega");
+  a = montar(Object.assign({}, a.ver(), { buscado: null, cdiData: "2026-12-08", cobCDI: ["2024-01-02", "2026-12-08"],
+    meta: [{ dia: "2026-08-06", selic: 14.2 }, { dia: "2026-12-09", selic: 14.2 }], selic: 14.2, metaAte: "2026-12-09" }), n => n === 432);
+  igual(a.ver().selic, 14.2, "guardada ate uma reuniao que ainda nao passou do ultimo CDI: vale");
+  await a.buscarTaxas(false);
+  igual([a.ver().cdiData, a.ver().selic, fim27(a.ver())], ["2026-12-10", null, 12.4], "a reuniao passou, o CDI novo chegou e a Selic nao: sai tambem");
+
   // ------------------------------------------------------------ titulo mais velho que a base
   const ANTIGO = { inicio: "2021-02-10" }, cdiVelho = d("2021-01-31") - H;
   a = montar(null, null, ANTIGO);
