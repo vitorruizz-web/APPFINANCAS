@@ -11,10 +11,14 @@
 //         inicio                 saldo de janeiro; null = vem da previsao de dezembro
 //         celulas                { "nome da categoria": [12] }; quem nao vier fica ZERO no ano
 //         taxa                   { cat: "Rendimentos", pct, janeiro: valor digitado | null }
+//         editadas               opcional: celulas do ano mudadas no app DEPOIS da troca de
+//                                plano, { "categoria": { "AAAA-MM-01": valor de antes | null } }.
+//                                Na principal ficam como foram deixadas; na versao vale o de antes
 //         base, esperado: [12]   de quanto a planilha parte e o fim de cada mes nela }
 //
-//   await cargaVersao(p, false)   so confere e conta o que faria -- rodar sempre antes
-//   await cargaVersao(p, true)    grava: primeiro a versao (relida do banco), so depois o plano
+//   await cargaVersao(p, false)   so confere e conta o que faria -- obrigatorio antes de gravar
+//   await cargaVersao(p, true)    grava: primeiro a versao (relida do banco), so depois o plano.
+//                                 Recusa se algo mudou no banco desde a conferencia
 //
 // Para no primeiro erro, sem ter escrito nada antes de tudo conferir. So o ano `p.ano` muda.
 window.cargaVersao = async function (p, gravar) {
@@ -40,6 +44,15 @@ window.cargaVersao = async function (p, gravar) {
     .map(c => [c, Object.keys(estado.plano[c]).sort().map(k => [k, +estado.plano[c][k].valor])]));
   const m0 = mesesAntes(), c0 = celulasFora(), n0 = estado.simulacoes.length;
   if (proj.filter(doAno).length !== 12) falha("o ano nao esta inteiro no plano");
+  // o que esta no banco agora: a gravacao so vale sobre o mesmo que a conferencia viu
+  const retrato = JSON.stringify([Object.keys(estado.plano).sort().map(c => [c, Object.keys(estado.plano[c]).sort().map(k => [k, +estado.plano[c][k].valor])]),
+    estado.regras.map(r => JSON.stringify(r)).sort(), estado.versoes.map(x => JSON.stringify(x)).sort(),
+    Object.keys(estado.meses).sort().map(m => [m, estado.meses[m].saldo_inicial_override])]);
+  if (gravar && cargaVersao.visto !== retrato) falha("algo mudou desde a conferencia, ou ela nao foi rodada: rode com false de novo");
+  // [mes, categoria, valor de antes | null] do que foi mudado no app depois da troca de plano
+  const editadas = Object.keys(p.editadas || {}).flatMap(n => Object.keys(p.editadas[n]).map(c => [c, catPorNome(n).id, p.editadas[n][c]]));
+  const foiEditada = (c, k) => editadas.some(e => e[0] === c && e[1] === k);
+  for (const [c, k] of editadas) if (!meses.includes(c) || !(estado.plano[c] || {})[k]) falha("celula editada que nao existe: " + c);
 
   // ---- 1. a versao guardada: a foto do ano como ele esta hoje, sozinha ou junto da que ja existe
   const velha = linhaV() ? VERSOES.daLinha(linhaV()) : null, cobre = velha ? VERSOES.anos(velha) : [];
@@ -48,10 +61,13 @@ window.cargaVersao = async function (p, gravar) {
   if (velha && !jaTem && cobre[cobre.length - 1] !== String(+p.ano - 1)) falha("a versao guardada nao termina no ano anterior");
   let v = velha, antigo = velha ? curvaV(velha) : null;
   if (!jaTem) {
-    const foto = VERSOES.fotografar(dadosMotor(), p.ano);
+    const antes = dadosMotor();                                            // sem o que foi mudado depois
+    for (const [c, k, val] of editadas) { if (val === null) delete antes.plano[c][k]; else antes.plano[c][k] = val; }
+    const foto = VERSOES.fotografar(antes, p.ano);
     // as linhas cruas do banco, para devolver o plano exatamente como era
-    const cruas = { plano: meses.flatMap(c => Object.keys(estado.plano[c] || {}).map(k => { const l = estado.plano[c][k];
-                      return [c, k, +l.valor, l.origem || null, l.obs || null]; })),
+    const cruas = { plano: meses.flatMap(c => Object.keys(estado.plano[c] || {}).filter(k => !foiEditada(c, k)).map(k => { const l = estado.plano[c][k];
+                      return [c, k, +l.valor, l.origem || null, l.obs || null]; }))
+                      .concat(editadas.filter(e => e[2] !== null).map(([c, k, val]) => [c, k, val, null, null])),
                     regras: estado.regras.filter(r => r.id !== p.idRegra && r.inicio <= dez && (!r.fim || r.fim >= jan)),
                     meses: Object.fromEntries(meses.map(c => [c, estado.meses[c] || null])) };
     if (!velha) v = Object.assign({ id: "v1", tipo: "versao", letra: p.letra, em: p.em,
@@ -80,9 +96,10 @@ window.cargaVersao = async function (p, gravar) {
     VERSOES.anos(v).map((a, i) => "fim de " + a + " " + f2(antigo[48 * i + 47])).join(", "));
 
   // ---- 2. o que muda no plano principal, conferido em memoria antes de gravar
-  const alvo = {};
-  for (const c of estado.categorias) alvo[c.id] = Array(12).fill(0);       // fora da planilha = zero
-  for (const n in p.celulas) alvo[catPorNome(n).id] = p.celulas[n];
+  const planilha = {}, alvo = {};
+  for (const c of estado.categorias) planilha[c.id] = Array(12).fill(0);   // fora da planilha = zero
+  for (const n in p.celulas) planilha[catPorNome(n).id] = p.celulas[n];
+  for (const k in planilha) alvo[k] = planilha[k].map((x, i) => foiEditada(meses[i], k) ? +estado.plano[meses[i]][k].valor : x);
   const rend = catPorNome(p.taxa.cat), digita = p.taxa.janeiro !== null && p.taxa.janeiro !== undefined;
   if (meses.slice(digita ? 1 : 0).some(c => estado.plano[c] && estado.plano[c][rend.id])) falha("ha valor digitado em " + p.taxa.cat);
   if (p.inicio === null && INICIO.fixado(estado.meses[jan])) falha("janeiro de " + p.ano + " tem inicio fixado");
@@ -102,11 +119,12 @@ window.cargaVersao = async function (p, gravar) {
                   inicio: tem && tem.inicio < jan ? tem.inicio : jan, fim: tem && tem.fim > dez ? tem.fim : dez,
                   reajuste_pct: null, reajuste_mes: null, obs: p.obs, ativo: true };
   // a conta da planilha feita aqui, sem o motor: serve para provar os dois
-  const fluxo = meses.map((_, i) => estado.categorias.reduce((s, c) => c.id === rend.id ? s : s + (c.tipo === "receita" ? 1 : -1) * alvo[c.id][i], 0));
-  const conta = base => { let s = base; return fluxo.map((x, i) => (s += x + (digita && i === 0 ? p.taxa.janeiro : s * p.taxa.pct))); };
-  const dB = maxDif(conta(p.base), p.esperado);
+  const conta = (base, valores) => { let s = base; return meses.map((_, i) => {
+    const fluxo = estado.categorias.reduce((x, c) => c.id === rend.id ? x : x + (c.tipo === "receita" ? 1 : -1) * valores[c.id][i], 0);
+    return (s += fluxo + (digita && i === 0 ? p.taxa.janeiro : s * p.taxa.pct)); }); };
+  const dB = maxDif(conta(p.base, planilha), p.esperado);
   if (dB > CENTAVO) falha("os valores lidos nao refazem a planilha: " + dB);
-  const parte = p.inicio === null ? mesProj(dezAntes).previsao : p.inicio, esperado = conta(parte);
+  const parte = p.inicio === null ? mesProj(dezAntes).previsao : p.inicio, esperado = conta(parte, alvo);
   const d = dadosMotor();
   for (const l of linhas) d.plano[l.competencia] = Object.assign({}, d.plano[l.competencia], { [l.category_id]: l.valor });
   d.regras = d.regras.filter(r => r.id !== p.idRegra).concat([regra]);
@@ -116,10 +134,13 @@ window.cargaVersao = async function (p, gravar) {
   const porCat = {};
   for (const l of linhas) porCat[l.category_id] = (porCat[l.category_id] || 0) + 1;
   diz("a gravar: " + linhas.length + " celulas (" + estado.categorias.filter(c => porCat[c.id]).map(c => c.nome + " " + porCat[c.id]).join(", ") + ")");
+  for (const [c, k, val] of editadas) diz("mantida como esta: " + estado.categorias.find(x => x.id === k).nome + " " + c.slice(0, 7) + " " +
+    estado.plano[c][k].valor + " (na planilha " + planilha[k][meses.indexOf(c)] + ", na versao " + p.letra + " " + (val === null ? "sem valor" : val) + ")");
   diz("taxa " + (tem ? "esticada" : "nova") + ": de " + regra.inicio.slice(0, 7) + " a " + regra.fim.slice(0, 7));
   diz("previa de " + p.ano + ": parte de " + f2(parte) + (Math.abs(parte - p.base) < CENTAVO ? ", igual a planilha" : ", a planilha parte de " + f2(p.base)) +
     ", termina em " + f2(esperado[11]) + ", dif max " + dP.toExponential(1));
-  if (!gravar) return log;
+  if (!gravar) { cargaVersao.visto = retrato; return log; }
+  cargaVersao.visto = null;
 
   // ---- 3. grava: primeiro a versao guardada (relida e conferida), so depois o plano
   if (!jaTem) {

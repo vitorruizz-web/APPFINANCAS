@@ -354,7 +354,8 @@ taxa de Rendimentos (não o valor: ela é refeita pelo mesmo motor) e, em `origi
 cruas do banco, para devolver o plano exatamente como era. Não há tela para criar ou trocar
 versão: isso é feito junto com a carga do plano novo (`tools/carga_versao.js`, que primeiro só
 confere e só grava depois que tudo bate). A carga é de um ano por vez; a do ano seguinte
-acrescenta esse ano à mesma versão.
+acrescenta esse ano à mesma versão. O que foi digitado no app depois da troca de plano fica na
+principal e não entra na versão (`editadas`, no cabeçalho da ferramenta).
 
 O cálculo mora no bloco `/*<versoes>*/` (funções puras, `tests/test_versoes.html`).
 
