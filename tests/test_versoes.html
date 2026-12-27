@@ -5,9 +5,9 @@
 pre{white-space:pre-wrap}</style>
 <pre id="out">rodando...</pre>
 <script>
-// Testa o bloco /*<versoes>*/ do index.html (VERSOES): a foto do plano de um ano, guardada
-// quando outro plano toma o lugar dele, tem de dar os MESMOS numeros do plano fotografado,
-// e continuar dando depois que o plano principal muda.
+// Testa o bloco /*<versoes>*/ do index.html (VERSOES): a foto do plano de um ou mais anos
+// seguidos, guardada quando outro plano toma o lugar dele, tem de dar os MESMOS numeros do
+// plano fotografado, e continuar dando depois que o plano principal muda.
 // So dado INVENTADO -- o repositorio e publico.
 const log = []; let falhas = 0;
 function ok(cond, msg){ log.push((cond ? "PASS  " : "FALHA ") + msg); if(!cond) falhas++; return cond; }
@@ -188,6 +188,34 @@ function diferente(a, b){
     const f = V.fotografar(d0, "2040");
     const r = V.projetar(f, d0, 700);
     ok(r.length === 12 && r.every(m => Math.abs(m.previsao - 700) < 1e-9), "9. ano sem plano: 12 meses parados no início, sem erro");
+  }
+
+  // --- 10. a versao de dois anos seguidos
+  {
+    const dois = V.fotografar(d0, "2031", 2), r = V.projetar(dois, d0, dez);
+    const doisAnos = p0.filter(m => m.competencia >= "2031-01-01");
+    igual(r.map(m => m.competencia), doisAnos.map(m => m.competencia), "10. a versão de dois anos tem os 24 meses, na ordem");
+    ok(doisAnos.length === 24 && doisAnos[12].previsto.div > 420 && doisAnos[15].previsto.imp > 0, "10. o segundo ano também tem dividendo e regra anual");
+    igual(diferente(doisAnos, r), null, "10. mês a mês e categoria a categoria, igual ao plano nos dois anos");
+    igual(diferente(doisAnos, V.projetar(copia(dois), d0, dez)), null, "10. ... e depois de virar JSON e voltar");
+    igual(diferente(doAno(r, "2031"), V.projetar(foto, d0, dez)), null, "10. o primeiro ano é o mesmo da versão de um ano só");
+    perto(r[12].saldoInicial, r[11].previsao, "10. o segundo ano parte do dezembro DA VERSÃO");
+    igual([V.anos(dois), V.anos(foto)], [["2031", "2032"], ["2031"]], "10. os anos que cada versão cobre");
+    // o principal inteiro muda, nos dois anos: a versao nao
+    const d = base();
+    for (const c in d.plano) if (c >= "2031-01-01") d.plano[c] = { sal: 9, alu: 8, via: 7, div: 6, ren: 5, imp: 4 };
+    d.regras = []; d.parcelas = []; d.meses["2031-01-01"] = { saldo_inicial_override: 5000 }; d.meses["2032-01-01"] = { saldo_inicial_override: 4100 };
+    ok(diferente(doisAnos, MOTOR.projetar(d).filter(m => m.competencia >= "2031-01-01")) !== null, "10. o principal ficou mesmo diferente");
+    igual(diferente(doisAnos, V.projetar(dois, d, dez)), null, "10. mudar o principal nos dois anos não mexe na versão");
+    // inicio fixado no segundo ano
+    const j = base(); j.meses["2032-01-01"] = { saldo_inicial_override: 77000 };
+    const pj = V.projetar(V.fotografar(j, "2031", 2), j, dez);
+    perto(pj[12].saldoInicial, 77000, "10. início fixado em janeiro do segundo ano continua fixado");
+    igual(diferente(MOTOR.projetar(j).filter(m => m.competencia >= "2031-01-01"), pj), null, "10. ... e os dois anos batem com o plano");
+    // o apurado do segundo ano tambem aparece
+    const b = base(); b.meses["2032-02-01"] = { realizado_override: 98765 };
+    perto(V.projetar(dois, b, dez)[13].realizado, 98765, "10. apurado no segundo ano");
+    igual(V.separar([{ id: "z", nome: "B", alteracoes: [Object.assign({ tipo: "versao", letra: "B" }, dois)] }]).versoes.length, 1, "10. continua sendo UMA versão só");
   }
   fim();
 })().catch(e => { ok(false, "erro: " + (e && e.stack || e)); fim(); });

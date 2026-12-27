@@ -333,17 +333,18 @@ este valor até o fim".
 
 O cálculo mora no bloco `/*<simulacao>*/` (função pura, `tests/test_simulacao.html`).
 
-## Versões do plano de um ano
+## Versões do plano
 
 Quando um plano novo toma o lugar do que valia, o antigo não se perde: vira uma
-**versão guardada** daquele ano. Em **Plano → Tabela** aparece o seletor *Versão A ·
-principal | Versão B*.
+**versão guardada**, de um ou mais anos seguidos. Em **Plano → Tabela** aparece o seletor
+*Versão A · principal | Versão B*.
 
 - **Principal** é o plano de sempre (`fin_plan`, `fin_rules`, `fin_months`): Resumo, Mês e
   Realizado usam ele. O app sempre abre na principal.
-- **Versão guardada** é a foto dos 12 meses do ano, só para consulta: nada nela se edita,
-  e ela não muda quando o plano principal muda. O painel mostra a distância entre as duas
-  no fim do ano, e o Excel da aba sai com a versão que está na tela.
+- **Versão guardada** é a foto dos meses desses anos, todos na mesma tabela e só para
+  consulta: nada nela se edita, e ela não muda quando o plano principal muda. O segundo ano
+  parte do dezembro dela mesma, não do da principal. O painel mostra a distância entre as
+  duas no fim de cada ano, e o Excel da aba sai com a versão que está na tela.
 - **"AAAA começa com"**, no painel da principal, abre a folha do início de janeiro. Enquanto
   o valor for o da carga aparece "estimado"; trocado pelo real, "fixado".
 
@@ -352,7 +353,8 @@ A versão mora em `fin_simulations` (sem tabela nova), numa linha cuja única al
 taxa de Rendimentos (não o valor: ela é refeita pelo mesmo motor) e, em `original`, as linhas
 cruas do banco, para devolver o plano exatamente como era. Não há tela para criar ou trocar
 versão: isso é feito junto com a carga do plano novo (`tools/carga_versao.js`, que primeiro só
-confere e só grava depois que tudo bate).
+confere e só grava depois que tudo bate). A carga é de um ano por vez; a do ano seguinte
+acrescenta esse ano à mesma versão.
 
 O cálculo mora no bloco `/*<versoes>*/` (funções puras, `tests/test_versoes.html`).
 

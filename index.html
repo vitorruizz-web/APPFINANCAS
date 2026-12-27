@@ -3319,20 +3319,22 @@ window.SIM = (function () {
 
 /*<versoes>*/
 // ============================================================
-// VERSOES DO PLANO DE UM ANO -- funcoes puras, sem I/O. Dependem so do MOTOR.
+// VERSOES DO PLANO -- funcoes puras, sem I/O. Dependem so do MOTOR.
 // Testadas por tests/test_versoes.html (dado inventado).
 //
 // O plano PRINCIPAL e o de sempre (fin_plan, fin_rules, fin_months): e ele que o Resumo,
-// o Mes e o Realizado usam. Uma versao guardada e a FOTO do plano de um ano, tirada quando
-// outro plano tomou o lugar dele: so para consulta, e nao muda quando o principal muda.
+// o Mes e o Realizado usam. Uma versao guardada e a FOTO do plano de um ou mais anos
+// seguidos, tirada quando outro plano tomou o lugar dele: so para consulta, e nao muda
+// quando o principal muda.
 //
-// Mora em fin_simulations (a tabela ja existe, com RLS), numa linha de UMA alteracao:
-//   { tipo: "versao", ano: "2031", letra: "B", em: "AAAA-MM-DD" (quando foi guardada),
+// Mora em fin_simulations (a tabela ja existe, com RLS), numa linha de UMA alteracao.
+// N = 12 meses por ano coberto, a partir de janeiro de `ano`; quem diz o N e `inicios`:
+//   { tipo: "versao", ano: "2031" (o primeiro), letra: "B", em: "AAAA-MM-DD" (guardada em),
 //     principal: { letra: "A", inicioEstimado: numero|null }  o plano que tomou o lugar;
 //                                  inicioEstimado = o inicio de janeiro posto por estimativa
-//     inicios:  [12]               saldo inicial fixado no mes; null = encadeia no anterior
-//     celulas:  { categoria: [12]} previsto do mes, ja com os compromissos parcelados
-//     taxas:    { categoria: [12]} % do saldo inicial do mes, somado a celula
+//     inicios:  [N]                saldo inicial fixado no mes; null = encadeia no anterior
+//     celulas:  { categoria: [N] } previsto do mes, ja com os compromissos parcelados
+//     taxas:    { categoria: [N] } % do saldo inicial do mes, somado a celula
 //     original: as linhas cruas do banco naquele dia, para devolver o plano como era;
 //               o app nao usa }
 // O que falta e zero. Rendimentos guarda a TAXA, nao o valor: assim a versao refaz a mesma
@@ -3340,7 +3342,11 @@ window.SIM = (function () {
 // ============================================================
 window.VERSOES = (function () {
   const vaz = v => v === null || v === undefined;
-  const mesesDoAno = ano => Array.from({ length: 12 }, (_, i) => ano + "-" + String(i + 1).padStart(2, "0") + "-01");
+  // os meses de `n` anos seguidos, a partir de janeiro de `ano`
+  const mesesDe = (ano, n) => Array.from({ length: 12 * n }, (_, i) =>
+    (+ano + Math.floor(i / 12)) + "-" + String(i % 12 + 1).padStart(2, "0") + "-01");
+  // os anos que a versao cobre: ["2031"] ou ["2031", "2032"]
+  const anos = v => Array.from({ length: Math.max(1, Math.round((v.inicios || []).length / 12)) }, (_, i) => String(+v.ano + i));
 
   // a versao que mora numa linha de fin_simulations; null = e uma simulacao comum
   function daLinha(s) {
@@ -3356,9 +3362,10 @@ window.VERSOES = (function () {
     return { versoes: versoes, simulacoes: simulacoes };
   }
 
-  // A foto do ano, tirada da ENTRADA do motor (o formato de dadosMotor()). Nao muda `d`.
-  function fotografar(d, ano) {
-    const comps = mesesDoAno(ano), por = {}, celulas = {}, taxas = {};
+  // A foto de `n` anos seguidos (1, se nao vier), tirada da ENTRADA do motor (o formato de
+  // dadosMotor()). Nao muda `d`.
+  function fotografar(d, ano, n) {
+    const comps = mesesDe(ano, n || 1), por = {}, celulas = {}, taxas = {};
     for (const m of MOTOR.projetar(d)) por[m.competencia] = m;
     for (const c of d.categorias) {
       const v = [], t = [];
@@ -3382,11 +3389,11 @@ window.VERSOES = (function () {
     return { ano: String(ano), inicios: inicios, celulas: celulas, taxas: taxas };
   }
 
-  // Os 12 meses da versao, pelo mesmo motor. De `d` so entram as categorias e o apurado;
+  // Os meses da versao, pelo mesmo motor. De `d` so entram as categorias e o apurado;
   // `saldoAntes` = a previsao de dezembro do ano anterior, de onde janeiro parte quando a
   // versao nao tem inicio fixado.
   function projetar(v, d, saldoAntes) {
-    const comps = mesesDoAno(v.ano), plano = {}, meses = {}, regras = [], parcelas = [];
+    const comps = mesesDe(v.ano, anos(v).length), plano = {}, meses = {}, regras = [], parcelas = [];
     comps.forEach((comp, i) => {
       plano[comp] = {};
       for (const c of d.categorias) {
@@ -3403,7 +3410,7 @@ window.VERSOES = (function () {
                             parcelas: parcelas, balances: d.balances, competencias: comps });
   }
 
-  return { daLinha: daLinha, separar: separar, fotografar: fotografar, projetar: projetar };
+  return { daLinha: daLinha, separar: separar, anos: anos, fotografar: fotografar, projetar: projetar };
 })();
 /*</versoes>*/
 
@@ -4259,7 +4266,7 @@ function ligarExcel(){
     // com uma versao guardada na tela, sai ela (o que a tela mostra)
     else if (q === "plano"){
       const v = versaoNaTela();
-      exportarXLSX([() => abaPlano(v)], "Financas plano" + (v ? " " + v.ano + " versao " + v.letra : ""));
+      exportarXLSX([() => abaPlano(v)], "Financas plano" + (v ? " " + nomeVersao(v) : ""));
     }
     else if (q === "dividendos") exportarXLSX([abaDividendos], "Financas dividendos");
     // na visao Periodo sai o periodo escolhido (o que a tela mostra); nas outras, como sempre
@@ -7955,43 +7962,52 @@ function colunasPlano(modo){
 // os compromissos parcelados, as regras e as simulacoes. So em memoria: cada
 // sessao comeca na tabela, que e o que se abre para olhar.
 let planoAba = "tabela";
-// ---- versoes do plano de um ano (bloco <versoes>): a principal e o proprio plano; as
-// outras sao fotos guardadas, so para consulta. A escolha vale so nesta sessao: o app
-// sempre abre na principal, que e a que o resto dele usa.
+// ---- versoes do plano (bloco <versoes>): a principal e o proprio plano; as outras sao
+// fotos guardadas de um ou mais anos, so para consulta. A escolha vale so nesta sessao: o
+// app sempre abre na principal, que e a que o resto dele usa.
 let planoVersao = null;        // id da versao na tela; null = a principal
 const versaoNaTela = () => VERSOES.daLinha(estado.versoes.find(s => s.id === planoVersao));
 function projVersao(v){
   const antes = mesProj((+v.ano - 1) + "-12-01");
   return VERSOES.projetar(v, dadosMotor(), antes ? antes.previsao : 0);
 }
-// "Plano de 2027: Versao A · principal | Versao B". Sem versao guardada, nada aparece.
+// "Plano de 2027 e 2028: Versao A · principal | Versao B". Sem versao guardada, nada
+// aparece. O ano so entra no botao quando as versoes nao cobrem os mesmos anos.
 function segVersoes(){
   if (!estado.versoes.length) return "";
-  const vs = estado.versoes.map(s => ({ id: s.id, v: VERSOES.daLinha(s) }));
-  const anos = [...new Set(vs.map(x => x.v.ano))], naTela = versaoNaTela();
+  const vs = estado.versoes.map(s => { const v = VERSOES.daLinha(s); return { id: s.id, v: v, anos: VERSOES.anos(v).join(" e ") }; });
+  const anos = [...new Set(vs.flatMap(x => VERSOES.anos(x.v)))].sort(), naTela = versaoNaTela();
+  const iguais = vs.every(x => x.anos === vs[0].anos);
   const botao = (id, txt, on) => '<button data-v="' + esc(id) + '"' + (on ? ' class="on"' : '') +
     ' aria-pressed="' + on + '">' + txt + '</button>';
   return '<div class="hdr"><h2>Plano de ' + anos.join(" e ") + '</h2></div><span class="seg larga" id="seg-versao">' +
     botao("", "Versão " + esc(vs[0].v.principal.letra) + " · principal", !naTela) +
-    vs.map(x => botao(x.id, "Versão " + esc(x.v.letra) + (anos.length > 1 ? " de " + x.v.ano : ""), naTela === x.v)).join("") +
+    vs.map(x => botao(x.id, "Versão " + esc(x.v.letra) + (iguais ? "" : " de " + x.anos), naTela === x.v)).join("") +
     '</span>';
 }
-// O painel de cima da tabela. Na principal, onde cada ano termina e com quanto comeca o
-// ano que tem versoes (daqui se troca a estimativa pelo valor real). Na versao guardada,
-// os numeros dela e a distancia para a principal.
+// "contra a versao B: +10 no fim de 2027, +12 no fim de 2028", uma vez para cada ano da
+// versao. sinal 1 = quanto a principal passa da versao; -1 = quanto a versao passa dela.
+function contraVersao(v, ms, letra, sinal){
+  const partes = VERSOES.anos(v).map((ano, i) => {
+    const m = mesProj(ano + "-12-01");
+    if (!m) return "";
+    const d = sinal * (m.previsao - ms[12 * i + 11].previsao);
+    return '<b class="' + (d >= 0 ? "pos" : "neg") + '">' + esc(fmtsin0(d)) + '</b> no fim de ' + ano;
+  }).filter(Boolean);
+  return partes.length ? '<span>contra a versão ' + esc(letra) + ': ' + partes.join(", ") + '</span>' : "";
+}
+// O painel de cima da tabela: com quanto o plano comeca, onde cada ano termina e, no pe, a
+// distancia para a outra versao. Na principal, "2027 comeca com" e onde se troca a
+// estimativa pelo valor real; na versao guardada nada se muda.
 function painelPlano(v, ms){
-  const contra = (de, para) => { const d = de - para;
-    return '<b class="' + (d >= 0 ? "pos" : "neg") + '">' + esc(fmtsin0(d)) + '</b>'; };
-  const fimPrincipal = ano => { const m = mesProj(ano + "-12-01"); return m ? m.previsao : null; };
-  if (v){
-    const ini = ms[0].saldoInicial, fim = ms[11].previsao, outro = fimPrincipal(v.ano);
+  if (v)
     return '<div class="fatos">' +
-      tile(v.ano + " começa com", esc(fmtn0(ini)), (v.inicios || [])[0] === null ? "previsão de dez/" + String(+v.ano - 1).slice(2) : "fixado") +
-      tile("Fim de " + v.ano, esc(fmtn0(fim)), esc(fmtsin0(fim - ini)) + " no ano") +
-      (outro === null ? "" : tile("Contra a versão " + esc(v.principal.letra), contra(fim, outro), "no fim de " + v.ano)) +
-      '<div class="pe"><span>Guardada em ' + VENC.dataBR(v.em) + ', só para consulta. O Resumo, o Mês e o Realizado usam a versão ' +
-        esc(v.principal.letra) + '.</span></div></div>';
-  }
+      tile(v.ano + " começa com", esc(fmtn0(ms[0].saldoInicial)),
+        vazio((v.inicios || [])[0]) ? "previsão de " + rotulo(somaMes(ms[0].competencia, -1)) : "fixado") +
+      VERSOES.anos(v).map((ano, i) => { const fim = ms[12 * i + 11].previsao;
+        return tile("Fim de " + ano, esc(fmtn0(fim)), esc(fmtsin0(fim - ms[12 * i].saldoInicial)) + " no ano"); }).join("") +
+      '<div class="pe">' + contraVersao(v, ms, v.principal.letra, -1) + '<span>Guardada em ' + VENC.dataBR(v.em) +
+        ', só para consulta. O Resumo, o Mês e o Realizado usam a versão ' + esc(v.principal.letra) + '.</span></div></div>';
   const vs = estado.versoes.map(VERSOES.daLinha);
   const caixas = tilesFimDeAno(ano => {
     const doAno = vs.find(x => x.ano === ano), jan = ano + "-01-01", m = doAno && mesProj(jan);
@@ -8002,9 +8018,7 @@ function painelPlano(v, ms){
       (estimado ? "estimado" : fixado ? "fixado" : "previsão de " + rotulo(somaMes(jan, -1))) + ' · mudar</button>');
   });
   if (!caixas) return "";
-  const pe = vs.map(x => { const a = fimPrincipal(x.ano);
-    return a === null ? "" : '<span>fim de ' + x.ano + ' contra a versão ' + esc(x.letra) + ': ' +
-      contra(a, projVersao(x)[11].previsao) + '</span>'; }).join("");
+  const pe = vs.map(x => contraVersao(x, projVersao(x), x.letra, 1)).join("");
   return '<div class="fatos">' + caixas + (pe ? '<div class="pe">' + pe + '</div>' : "") + '</div>';
 }
 function renderPlano(){
@@ -8319,8 +8333,8 @@ function blocoRendReal(){
 }
 // A tabela do plano: um mes por linha; nas colunas os totais, os grupos ou as
 // categorias (so este ultimo modo e editavel: um grupo soma varias categorias
-// e nao daria para saber em qual delas gravar). Uma versao guardada mostra so os 12
-// meses do ano dela, nas mesmas colunas, e nada se edita.
+// e nao daria para saber em qual delas gravar). Uma versao guardada mostra so os
+// meses dos anos dela, nas mesmas colunas, e nada se edita.
 function tabelaPlano(){
   const modo = estado.settings.planoModo || "grupos";
   const cols = colunasPlano(modo);
@@ -9872,6 +9886,7 @@ function abaContasMes(){
       .concat([{t:"Total",largura:17}]),
     linhas: linhas };
 }
+const nomeVersao = v => VERSOES.anos(v).join("-") + " versao " + v.letra;      // "2027-2028 versao B"
 function abaPlano(ver){          // sem versao, o plano principal inteiro
   const modo = estado.settings.planoModo || "grupos";
   const cols = colunasPlano(modo);
@@ -9885,7 +9900,7 @@ function abaPlano(ver){          // sem versao, o plano principal inteiro
               m.aberto ? T("em aberto") : M(m.realizado, true),
               m.aberto ? null : M(m.diferenca),
               m.aberto ? null : P(m.variacao) ]));
-  return { nome: ver ? "Plano " + ver.ano + " versao " + ver.letra : "Plano", colunas: colunas, linhas: linhas };
+  return { nome: "Plano" + (ver ? " " + nomeVersao(ver) : ""), colunas: colunas, linhas: linhas };
 }
 // a sub-aba Realizado do Plano, do ano aberto: a mesma tabela da tela
 function abaRealizado(){
