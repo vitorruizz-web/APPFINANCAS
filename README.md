@@ -351,7 +351,8 @@ A versão mora em `fin_simulations` (sem tabela nova), numa linha cuja única al
 `tipo: "versao"` — por isso não aparece em Simulações. Guarda valores por categoria e mês, a
 taxa de Rendimentos (não o valor: ela é refeita pelo mesmo motor) e, em `original`, as linhas
 cruas do banco, para devolver o plano exatamente como era. Não há tela para criar ou trocar
-versão: isso é feito junto com a carga do plano novo.
+versão: isso é feito junto com a carga do plano novo (`tools/carga_versao.js`, que primeiro só
+confere e só grava depois que tudo bate).
 
 O cálculo mora no bloco `/*<versoes>*/` (funções puras, `tests/test_versoes.html`).
 
