@@ -1,0 +1,194 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>teste das versoes do plano</title>
+<style>body{font:13px ui-monospace,Consolas,monospace;background:#111;color:#ddd;padding:16px}
+pre{white-space:pre-wrap}</style>
+<pre id="out">rodando...</pre>
+<script>
+// Testa o bloco /*<versoes>*/ do index.html (VERSOES): a foto do plano de um ano, guardada
+// quando outro plano toma o lugar dele, tem de dar os MESMOS numeros do plano fotografado,
+// e continuar dando depois que o plano principal muda.
+// So dado INVENTADO -- o repositorio e publico.
+const log = []; let falhas = 0;
+function ok(cond, msg){ log.push((cond ? "PASS  " : "FALHA ") + msg); if(!cond) falhas++; return cond; }
+function perto(a, b, msg){
+  ok(typeof a === "number" && Math.abs(a - b) < 1e-6, `${msg} (obtido ${a}, esperado ${b})`);
+}
+function igual(a, b, msg){
+  ok(JSON.stringify(a) === JSON.stringify(b), `${msg} (obtido ${JSON.stringify(a)}, esperado ${JSON.stringify(b)})`);
+}
+function fim(){
+  document.getElementById("out").textContent =
+    log.join("\n") + `\n\n=== ${falhas === 0 ? "TUDO PASSOU" : falhas + " FALHA(S)"} === (${log.length} asserções)`;
+}
+const copia = x => JSON.parse(JSON.stringify(x));
+
+// Tres anos inventados (2030 a 2032). 2031 e o ano fotografado e tem um pouco de tudo:
+// valor digitado, taxa sobre o saldo, regra que cresce, regra anual, parcela que atravessa o
+// ano, parcela em cima de uma categoria de taxa, um mes de Rendimentos digitado a mao e um
+// inicio fixado no meio do ano.
+function base(){
+  const competencias = [], plano = {};
+  for (let a = 2030; a <= 2032; a++) for (let m = 1; m <= 12; m++){
+    const c = a + "-" + String(m).padStart(2, "0") + "-01";
+    competencias.push(c);
+    plano[c] = { sal: 7100 + m, alu: 2350 };
+  }
+  plano["2031-03-01"].via = 611.11;
+  plano["2031-08-01"].via = 902;
+  plano["2031-06-01"].ren = 512.34;
+  return {
+    categorias: [
+      { id: "sal", nome: "Salário", tipo: "receita" },
+      { id: "ren", nome: "Rendimentos", tipo: "receita", calculo: "pct_saldo" },
+      { id: "div", nome: "Dividendos", tipo: "receita", calculo: "crescimento" },
+      { id: "alu", nome: "Aluguel", tipo: "despesa" },
+      { id: "via", nome: "Viagens", tipo: "despesa" },
+      { id: "imp", nome: "Imposto", tipo: "despesa" },
+    ],
+    regras: [
+      { id: "r1", category_id: "ren", tipo: "pct_saldo", percentual: 0.0055, inicio: "2030-01-01", fim: "2030-12-01", ativo: true },
+      { id: "r2", category_id: "ren", tipo: "pct_saldo", percentual: 0.0065, inicio: "2031-01-01", fim: null, ativo: true },
+      { id: "r3", category_id: "div", tipo: "crescimento", valor: 333.333333, percentual: 0.01, inicio: "2030-01-01", fim: null, ativo: true },
+      { id: "r4", category_id: "imp", tipo: "anual", valor: 1910.4, mes: 4, inicio: "2030-01-01", fim: null, ativo: true },
+    ],
+    plano: plano,
+    parcelas: [
+      { id: "p1", category_id: "alu", descricao: "Sofá", valor: 187.5, inicio: "2030-11-01", parcelas: 5, ativo: true },
+      { id: "p2", category_id: "ren", descricao: "Bônus", valor: 45, inicio: "2031-02-01", parcelas: 2, ativo: true },
+    ],
+    meses: { "2030-01-01": { saldo_inicial_override: 91000 }, "2031-09-01": { saldo_inicial_override: 123456.78 } },
+    balances: {}, competencias: competencias,
+  };
+}
+const doAno = (proj, ano) => proj.filter(m => m.competencia.slice(0, 4) === ano);
+const previsaoDe = (proj, comp) => proj.find(m => m.competencia === comp).previsao;
+// compara mes a mes tudo o que a tela mostra; devolve o primeiro desencontro
+function diferente(a, b){
+  if (a.length !== b.length) return "meses: " + a.length + " x " + b.length;
+  for (let i = 0; i < a.length; i++){
+    const x = a[i], y = b[i];
+    for (const k of ["saldoInicial", "receitas", "saidas", "previsao"])
+      if (!(Math.abs(x[k] - y[k]) < 1e-6)) return x.competencia + " " + k + ": " + x[k] + " x " + y[k];
+    for (const c in x.previsto)
+      if (!(Math.abs(x.previsto[c] - y.previsto[c]) < 1e-6)) return x.competencia + " " + c + ": " + x.previsto[c] + " x " + y.previsto[c];
+  }
+  return null;
+}
+
+(async () => {
+  // cache-buster: sem ele o navegador serve a copia anterior do index.html
+  const html = await (await fetch("../index.html?v=" + Date.now())).text();
+  const mm = html.match(/\/\*<motor>\*\/([\s\S]*?)\/\*<\/motor>\*\//);
+  if (!ok(!!mm, "bloco <motor> encontrado no index.html")) return fim();
+  (0, eval)(mm[1]);
+  const mv = html.match(/\/\*<versoes>\*\/([\s\S]*?)\/\*<\/versoes>\*\//);
+  if (!ok(!!mv, "bloco <versoes> encontrado no index.html")) return fim();
+  (0, eval)(mv[1]);
+  const V = window.VERSOES;
+  if (!ok(!!V && typeof V.fotografar === "function" && typeof V.projetar === "function", "VERSOES.fotografar e projetar existem")) return fim();
+
+  // --- 1. a foto da os mesmos numeros do plano fotografado
+  const d0 = base(), p0 = MOTOR.projetar(d0), dez = previsaoDe(p0, "2030-12-01");
+  const original = doAno(p0, "2031");
+  const foto = V.fotografar(d0, "2031");
+  {
+    const r = V.projetar(foto, d0, dez);
+    igual(r.map(m => m.competencia), original.map(m => m.competencia), "1. a versão tem os 12 meses do ano, na ordem");
+    igual(diferente(original, r), null, "1. mês a mês e categoria a categoria, igual ao plano fotografado");
+    // o caso tem mesmo de tudo: sem isto o teste passaria com um plano vazio
+    ok(original[3].previsto.imp > 0 && original[1].previsto.alu > 2350 && original[7].previsto.via === 902 && original[0].previsto.div > 370,
+       "1. o ano de teste tem regra anual, parcela, viagem e dividendo");
+    perto(r[8].saldoInicial, 123456.78, "1. o início fixado em setembro continua fixado");
+    perto(r[1].previsto.ren, r[1].saldoInicial * 0.0065 + 45, "1. taxa e parcela na mesma categoria: as duas contam");
+    perto(r[5].previsto.ren, 512.34, "1. o mês de Rendimentos digitado à mão fica com o valor, não com a taxa");
+  }
+
+  // --- 2. o que vai para o banco e JSON: ida e volta nao perde nada
+  {
+    const r = V.projetar(copia(foto), d0, dez);
+    igual(diferente(original, r), null, "2. depois de virar JSON e voltar, os mesmos números");
+  }
+
+  // --- 3. o principal muda e a versao nao
+  {
+    const d = base();
+    for (const c in d.plano) if (c.slice(0, 4) === "2031") d.plano[c] = { sal: 1, alu: 2, via: 3, div: 0, ren: 4, imp: 5 };
+    d.regras = [{ id: "n1", category_id: "ren", tipo: "pct_saldo", percentual: 0.0123, inicio: "2031-01-01", fim: "2031-12-01", ativo: true }];
+    d.parcelas.push({ id: "p3", category_id: "via", descricao: "Curso", valor: 999, inicio: "2031-01-01", parcelas: 24, ativo: true });
+    d.meses["2031-01-01"] = { saldo_inicial_override: 5000 };
+    d.meses["2031-05-01"] = { saldo_inicial_override: 6130 };
+    d.meses["2031-09-01"] = { saldo_inicial_override: null };
+    ok(diferente(original, doAno(MOTOR.projetar(d), "2031")) !== null, "3. o plano principal ficou mesmo diferente");
+    igual(diferente(original, V.projetar(foto, d, dez)), null, "3. valores, regras, parcelas e inícios novos do principal não mexem na versão");
+  }
+
+  // --- 4. o inicio da versao: encadeado ou fixado
+  {
+    const r = V.projetar(foto, d0, dez + 1000);
+    perto(r[0].saldoInicial, dez + 1000, "4. sem início fixado, janeiro vem da previsão de dezembro");
+    const d = base();
+    d.meses["2031-01-01"] = { saldo_inicial_override: 88000 };
+    const f = V.fotografar(d, "2031");
+    perto(V.projetar(f, d, dez + 1000)[0].saldoInicial, 88000, "4. com início fixado, janeiro começa nele e não na previsão de dezembro");
+    igual(diferente(doAno(MOTOR.projetar(d), "2031"), V.projetar(f, d, dez)), null, "4. ... e o ano inteiro bate com o plano");
+    const z = base();
+    z.meses["2031-01-01"] = { saldo_inicial_override: 0 };
+    perto(V.projetar(V.fotografar(z, "2031"), z, dez)[0].saldoInicial, 0, "4. início fixado em zero é zero, não “sem início”");
+  }
+
+  // --- 5. o apurado do mes aparece contra a versao
+  {
+    const d = base();
+    d.balances = { "2031-02-01": { c1: 60000, c2: 41000 } };
+    d.meses["2031-01-01"] = { realizado_override: 99000 };
+    const r = V.projetar(foto, d, dez);
+    perto(r[0].realizado, 99000, "5. apurado digitado no mês");
+    perto(r[1].realizado, 101000, "5. apurado pela soma das contas");
+    perto(r[1].diferenca, 101000 - r[1].previsao, "5. a diferença é contra a previsão da versão");
+    ok(r[2].aberto === true && r[2].realizado === null, "5. mês sem apurado continua em aberto");
+    igual(diferente(original, r), null, "5. o apurado não muda a previsão");
+  }
+
+  // --- 6. categoria criada depois da foto
+  {
+    const d = base();
+    d.categorias.push({ id: "pet", nome: "Ração", tipo: "despesa" });
+    const r = V.projetar(foto, d, dez);
+    ok(r.every(m => m.previsto.pet === 0), "6. categoria nova vale zero na versão");
+    ok(r.every(m => isFinite(m.previsao)), "6. ... e nada vira NaN");
+    igual(diferente(original, r), null, "6. ... e o resto não muda");
+  }
+
+  // --- 7. a foto e a projecao nao mexem na entrada
+  {
+    const d = base(), antes = JSON.stringify(d), f = V.fotografar(d, "2031"), fa = JSON.stringify(f);
+    V.projetar(f, d, dez);
+    igual(JSON.stringify(d) === antes, true, "7. o plano de entrada não muda");
+    igual(JSON.stringify(f) === fa, true, "7. a foto não muda ao ser projetada");
+  }
+
+  // --- 8. o que e versao e o que e simulacao
+  {
+    const linha = { id: "v1", nome: "Versão B de 2031", alteracoes: [Object.assign({ id: "v", tipo: "versao", letra: "B" }, foto)] };
+    const sim = { id: "s1", nome: "Carro", alteracoes: [{ id: "x", tipo: "pontual", cat: "via", comp: "2031-05-01", valor: 10 }] };
+    const vazia = { id: "s2", nome: "Vazia", alteracoes: [] };
+    ok(V.daLinha(linha) && V.daLinha(linha).letra === "B", "8. a linha com a foto é uma versão");
+    igual([V.daLinha(sim), V.daLinha(vazia), V.daLinha(null), V.daLinha({}), V.daLinha({ alteracoes: [{ tipo: "versao" }] })],
+          [null, null, null, null, null], "8. simulação, vazia, nula ou versão sem ano não são versão");
+    const outra = copia(linha); outra.id = "v2"; outra.alteracoes[0].letra = "A";
+    const r = V.separar([sim, linha, vazia, outra]);
+    igual(r.simulacoes.map(s => s.id), ["s1", "s2"], "8. as simulações ficam na ordem em que vieram, sem as versões");
+    igual(r.versoes.map(s => s.id), ["v2", "v1"], "8. as versões vêm por ano e letra");
+    igual(V.separar(null), { versoes: [], simulacoes: [] }, "8. sem nada, duas listas vazias");
+  }
+
+  // --- 9. ano fora do horizonte do plano
+  {
+    const f = V.fotografar(d0, "2040");
+    const r = V.projetar(f, d0, 700);
+    ok(r.length === 12 && r.every(m => Math.abs(m.previsao - 700) < 1e-9), "9. ano sem plano: 12 meses parados no início, sem erro");
+  }
+  fim();
+})().catch(e => { ok(false, "erro: " + (e && e.stack || e)); fim(); });
+</script>

@@ -333,6 +333,28 @@ este valor até o fim".
 
 O cálculo mora no bloco `/*<simulacao>*/` (função pura, `tests/test_simulacao.html`).
 
+## Versões do plano de um ano
+
+Quando um plano novo toma o lugar do que valia, o antigo não se perde: vira uma
+**versão guardada** daquele ano. Em **Plano → Tabela** aparece o seletor *Versão A ·
+principal | Versão B*.
+
+- **Principal** é o plano de sempre (`fin_plan`, `fin_rules`, `fin_months`): Resumo, Mês e
+  Realizado usam ele. O app sempre abre na principal.
+- **Versão guardada** é a foto dos 12 meses do ano, só para consulta: nada nela se edita,
+  e ela não muda quando o plano principal muda. O painel mostra a distância entre as duas
+  no fim do ano, e o Excel da aba sai com a versão que está na tela.
+- **"AAAA começa com"**, no painel da principal, abre a folha do início de janeiro. Enquanto
+  o valor for o da carga aparece "estimado"; trocado pelo real, "fixado".
+
+A versão mora em `fin_simulations` (sem tabela nova), numa linha cuja única alteração tem
+`tipo: "versao"` — por isso não aparece em Simulações. Guarda valores por categoria e mês, a
+taxa de Rendimentos (não o valor: ela é refeita pelo mesmo motor) e, em `original`, as linhas
+cruas do banco, para devolver o plano exatamente como era. Não há tela para criar ou trocar
+versão: isso é feito junto com a carga do plano novo.
+
+O cálculo mora no bloco `/*<versoes>*/` (funções puras, `tests/test_versoes.html`).
+
 ## Dividendos
 
 Aba própria com o que entrou de dividendos em cada mês. **Não há tabela nova:** o
@@ -366,6 +388,7 @@ python -m http.server 8765
 # abrir http://localhost:8765/tests/test_motor.html        -> "TUDO PASSOU"
 # abrir http://localhost:8765/tests/test_vencimentos.html  -> "TUDO PASSOU"
 # abrir http://localhost:8765/tests/test_simulacao.html    -> "TUDO PASSOU"
+# abrir http://localhost:8765/tests/test_versoes.html      -> "TUDO PASSOU"
 # abrir http://localhost:8765/tests/test_dividendos.html   -> "TUDO PASSOU"
 # abrir http://localhost:8765/tests/test_pluggy_funcao.html -> "TUDO PASSOU" (a Edge Function com Deno e Pluggy falsos)
 # abrir http://localhost:8765/tests/test_taxas.html        -> "TUDO PASSOU" (a busca das taxas com o BC falso)
@@ -405,7 +428,7 @@ do repositório** (`.gitignore`): o repo é público e não guarda dado financei
 | `db/002_compromissos.sql` | `fin_installments` (parcelas) + RLS |
 | `db/006_cdbs.sql` | `fin_cdbs` (posição de CDBs da aba Vencimentos) + RLS |
 | `db/007_cdbs_resgate.sql` | `fin_cdbs.resgate`: títulos que já venceram, guardados para o rendimento do passado |
-| `db/008_simulacoes.sql` | `fin_simulations` (simulações: alterações por cima do plano e o registro para desfazer) + RLS |
+| `db/008_simulacoes.sql` | `fin_simulations` (simulações: alterações por cima do plano e o registro para desfazer; e as versões guardadas do plano) + RLS |
 | `db/009_notas.sql` | `fin_notas` (observações nas células do resumo por período) + RLS |
 | `db/010_saidas_realizadas.sql` | `fin_months.saidas_realizadas`: o total de despesas realizado no mês (Plano → Realizado) |
 | `db/seed.sql` | os 4 anos da planilha (gerado, fora do git) |
